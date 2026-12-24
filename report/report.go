@@ -35,6 +35,16 @@ type Input struct {
 	// row exists. Collapsing failure into absence would turn a database error into a
 	// statement about the finding.
 	Quality map[int64]db.FindingQuality
+
+	// Obsidian-template fields. Each is optional: when absent the template prints
+	// "Not recorded" rather than inventing an authorization, scope, goal, ROE or
+	// command history.
+	TaskID     string
+	TaskStatus string
+	StartedAt  time.Time
+	Scope      []db.TaskScope
+	Goals      []GoalRecord
+	Activities []ActivityLog
 }
 
 // reportMaxGaps caps the coverage gap list of the report; the rest is counted.
@@ -46,7 +56,8 @@ type findingView struct {
 	Severity  string
 	Summary   string
 	PoC       string
-	Status    string  // triage label mirrored onto the node ("" when never triaged)
+	Status    string // triage label mirrored onto the node ("" when never triaged)
+	CreatedAt time.Time
 	Q         Quality // proof-strength fields grafted from the standalone row
 }
 
@@ -62,7 +73,7 @@ func parseFinding(n *db.Node) findingView {
 		} `json:"evidence"`
 	}
 	_ = json.Unmarshal(n.Payload, &p)
-	return findingView{VulnClass: p.VulnClass, Name: p.Name, Severity: p.Severity, Summary: p.Summary, PoC: p.Evidence.PoC, Status: p.Status}
+	return findingView{VulnClass: p.VulnClass, Name: p.Name, Severity: p.Severity, Summary: p.Summary, PoC: p.Evidence.PoC, Status: p.Status, CreatedAt: n.CreatedAt}
 }
 
 var severities = [...]string{"Critical", "High", "Medium", "Low"}
@@ -205,13 +216,9 @@ func reportTime(t time.Time) string {
 	return t.Format("2006-01-02 15:04:05 -07:00")
 }
 
-// Markdown renders the report.
-func Markdown(in Input) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "# Penetration Test Report — %s\n\n", nz(in.Title, "Unnamed task"))
-	fmt.Fprintf(&b, "- **Task goal**: %s\n", nz(in.Goal, "(unspecified)"))
-	fmt.Fprintf(&b, "- **Generated at**: %s\n\n", reportTime(in.GeneratedAt))
-
+// collectFindings filters out triaged-away findings and pairs each remaining
+// node with its standalone quality row.
+func collectFindings(in Input) ([]findingView, findingCounts, int) {
 	// A finding triaged as false positive, duplicate or ignored is not a
 	// vulnerability of this task (the same rule as findings_total and goal
 	// proof), so the deliverable neither counts nor lists it.
@@ -233,6 +240,20 @@ func Markdown(in Input) string {
 		fs = append(fs, v)
 		counts.add(db.NormalizeSeverity(v.Severity), v.Q)
 	}
+	sort.SliceStable(fs, func(i, j int) bool {
+		return severityRank(db.NormalizeSeverity(fs[i].Severity)) < severityRank(db.NormalizeSeverity(fs[j].Severity))
+	})
+	return fs, counts, excluded
+}
+
+// Markdown renders the report.
+func Markdown(in Input) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Penetration Test Report — %s\n\n", nz(in.Title, "Unnamed task"))
+	fmt.Fprintf(&b, "- **Task goal**: %s\n", nz(in.Goal, "(unspecified)"))
+	fmt.Fprintf(&b, "- **Generated at**: %s\n\n", reportTime(in.GeneratedAt))
+
+	fs, counts, excluded := collectFindings(in)
 
 	// summary
 	fmt.Fprintf(&b, "## Summary\n\n")
@@ -267,9 +288,6 @@ func Markdown(in Input) string {
 	if len(fs) == 0 {
 		b.WriteString("_No vulnerabilities confirmed this time._\n\n")
 	} else {
-		sort.SliceStable(fs, func(i, j int) bool {
-			return severityRank(db.NormalizeSeverity(fs[i].Severity)) < severityRank(db.NormalizeSeverity(fs[j].Severity))
-		})
 		for i, f := range fs {
 			if i > 0 {
 				b.WriteString("---\n\n")

@@ -5827,11 +5827,19 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	md := report.Markdown(report.Input{
+	in := report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings, Coverage: ledger,
 		Quality: quality, Residual: residual,
-	})
+	}
+	var md string
+	switch strings.ToLower(strings.TrimSpace(r.URL.Query().Get("template"))) {
+	case "obsidian", "pnpt":
+		s.fillObsidianReport(t, taskID, &in)
+		md = report.ObsidianMarkdown(in)
+	default:
+		md = report.Markdown(in)
+	}
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)
 	_, _ = w.Write([]byte(md))

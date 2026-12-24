@@ -191,25 +191,28 @@ function ReportReader({ report, viewport }: { report: string; viewport: React.Re
   );
 }
 
-function downloadReport(taskId: string, report: string) {
+function downloadReport(taskId: string, report: string, template: Template) {
   const url = URL.createObjectURL(new Blob([report], { type: "text/markdown;charset=utf-8" }));
   const link = document.createElement("a");
   link.href = url;
-  link.download = `report-${taskId}.md`;
+  link.download = `report-${taskId}${template === "obsidian" ? "-obsidian" : ""}.md`;
   link.click();
   URL.revokeObjectURL(url);
 }
 
+type Template = "standard" | "obsidian";
+
 export function ReportTab({ taskId }: { taskId: string }) {
   const viewport = React.useRef<HTMLElement>(null);
+  const [template, setTemplate] = React.useState<Template>("standard");
   const {
     data: report = "",
     isFetching,
     isError,
     refetch,
   } = useQuery({
-    queryKey: ["taskReport", taskId],
-    queryFn: () => api.report(taskId),
+    queryKey: ["taskReport", taskId, template],
+    queryFn: () => api.report(taskId, template === "obsidian" ? "obsidian" : undefined),
     gcTime: 0,
   });
   const [raw, setRaw] = React.useState(false);
@@ -224,6 +227,15 @@ export function ReportTab({ taskId }: { taskId: string }) {
           <FileTextIcon className="size-4 shrink-0" /> {t("Penetration test report (Markdown)")}
         </CardTitle>
         <div className="flex flex-wrap items-center gap-1">
+          <NativeSelect
+            size="sm"
+            aria-label={t("Report template")}
+            value={template}
+            onChange={(event) => setTemplate(event.target.value as Template)}
+          >
+            <option value="standard">{t("Standard")}</option>
+            <option value="obsidian">{t("Obsidian (PNPT)")}</option>
+          </NativeSelect>
           {available && (
             <>
               <Button
@@ -269,7 +281,7 @@ export function ReportTab({ taskId }: { taskId: string }) {
                 <span className="@3xl:inline hidden">{toggleLabel}</span>
               </Button>
               <CopyButton text={report} successMessage={t("Markdown copied")} />
-              <Button size="sm" aria-label={`${t("Download")} .md`} onClick={() => downloadReport(taskId, report)}>
+              <Button size="sm" aria-label={`${t("Download")} .md`} onClick={() => downloadReport(taskId, report, template)}>
                 <DownloadIcon /> <span className="@sm:inline hidden">{t("Download")}</span> .md
               </Button>
             </>
