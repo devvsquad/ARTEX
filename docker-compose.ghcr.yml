@@ -27,13 +27,14 @@ x-logging: &default-logging
 
 services:
   postgres:
-    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    container_name: artex-postgres
+    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-artex}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-artex}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
     # Smooth background checkpoints under sustained traffic capture: a longer
     # interval, a larger WAL, paced writes and compressed WAL pages keep disk
     # write bursts from stalling query handling.
@@ -56,6 +57,7 @@ services:
     restart: unless-stopped
 
   artex:
+    container_name: artex-panel
     image: ghcr.io/baarai/artex:${ARTEX_IMAGE_TAG:-0.7.1}
     # Agent processes run as an unprivileged executor (-exec-uid): no setuid program
     # or file capability may raise them back to root.
@@ -157,6 +159,7 @@ services:
     restart: unless-stopped
 
   artex-runner:
+    container_name: artex-runner
     image: ghcr.io/baarai/artex-runner:${ARTEX_IMAGE_TAG:-0.7.1}
     # The runner dials the engine socket (it is the one service that holds it)
     # and chowns each task's workspace and audit directories to the worker

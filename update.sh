@@ -248,9 +248,9 @@ update_docker(){
   normalize_env
   ensure_runner_token
   persist_docker_sock
-  # Touch only artex and artex-runner: postgres is pinned to 16-alpine and does not
+  # Touch only artex and artex-runner: the postgres major is pinned and does not
   # need upgrading along (pulling it wastes bandwidth, and a major version bump
-  # risks compatibility). The worker and proxy images are built locally because the
+  # needs a dump/restore). The worker and proxy images are built locally because the
   # runner creates one container of each per task.
   info "Building the panel and the sandbox images from this checkout…"
   "${COMPOSE_CMD[@]}" build artex artex-runner

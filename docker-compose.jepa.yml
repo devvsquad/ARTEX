@@ -35,6 +35,7 @@ services:
       - jepa-internal
 
   jepa:
+    container_name: artex-jepa
     build:
       context: .
       dockerfile: Dockerfile.jepa

@@ -407,7 +407,7 @@ install_local(){
       local pg_id
       pg_id="$(docker create --name artex-pg -p "127.0.0.1:${port}:5432" \
         -e POSTGRES_USER=artex -e POSTGRES_PASSWORD="$pw" -e POSTGRES_DB=artex \
-        -v artex-pg:/var/lib/postgresql/data postgres:16-alpine)" \
+        -v artex-pg:/var/lib/postgresql postgres:18-alpine)" \
         || die "could not create PostgreSQL; if an artex-pg container already exists, remove it or reuse it via option 1"
       if ! docker start "$pg_id" >/dev/null; then
         # Remove by ID: only the container this run created, which would block the rerun.
