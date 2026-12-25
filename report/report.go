@@ -45,6 +45,21 @@ type Input struct {
 	Scope      []db.TaskScope
 	Goals      []GoalRecord
 	Activities []ActivityLog
+
+	// Document-control fields (issue #3): identity and review state of the
+	// deliverable itself, plus its revision history. All optional.
+	DocID        string
+	ReviewStatus string
+	Audience     string
+	Revisions    []ReportRevision
+}
+
+// ReportRevision is one row of the document-control revision table.
+type ReportRevision struct {
+	Version string
+	Date    string
+	Summary string
+	Role    string
 }
 
 // reportMaxGaps caps the coverage gap list of the report; the rest is counted.

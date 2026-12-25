@@ -112,6 +112,10 @@ func TestObsidianMarkdownTemplate(t *testing.T) {
 	}
 
 	for _, want := range []string{
+		"| Document ID | Not recorded |",
+		"| Review status | Not recorded |",
+		"| Intended audience | Not recorded |",
+		"No revisions recorded (v1.0 is the initial issue).",
 		"- **CVSS 3.1**: Not recorded",
 		"- **Finding record**: #2",
 		"- **PoE level**: 3",

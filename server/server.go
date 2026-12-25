@@ -5837,6 +5837,9 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	case "obsidian", "pnpt":
 		s.fillObsidianReport(t, taskID, &in)
 		md = report.ObsidianMarkdown(in)
+	case "trace":
+		in.Activities = s.taskTraceLog(t)
+		md = report.TraceMarkdown(in)
 	default:
 		md = report.Markdown(in)
 	}

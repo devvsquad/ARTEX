@@ -3,6 +3,18 @@
 Machine-generated and curated reports from ARTEX penetration-testing
 engagements. One directory per engagement.
 
+Process docs (all documentation-only, synthetic examples):
+
+- [DOCUMENT-CONTROL-BLOCK.md](DOCUMENT-CONTROL-BLOCK.md) — reusable front
+  matter: document ID, review status, revision history (issue #3).
+- [PUBLICATION-CHECKLIST.md](PUBLICATION-CHECKLIST.md) — run before any report
+  leaves a private space; verify the exported copy, not just the source
+  (issue #1).
+- [EDITORIAL-CHECKLIST.md](EDITORIAL-CHECKLIST.md) — final plain-language pass:
+  conclusion/limitation/decision test and the AI-disclosure prompt (issue #2).
+
+Solved-machine walkthroughs live in [`../walkthroughs/`](../walkthroughs/).
+
 | Engagement | Date | Target | Result |
 |---|---|---|---|
 | [HTB Easy Linux — 10.129.8.141 (`cap`)](htb-10.129.8.141-2026-12-24/) | 2026-12-24 | HackTheBox machines lab (authorized) | 3 confirmed findings (1 critical, 2 high), user + root flags captured |

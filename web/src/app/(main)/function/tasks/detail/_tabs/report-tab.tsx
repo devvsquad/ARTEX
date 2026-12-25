@@ -195,12 +195,12 @@ function downloadReport(taskId: string, report: string, template: Template) {
   const url = URL.createObjectURL(new Blob([report], { type: "text/markdown;charset=utf-8" }));
   const link = document.createElement("a");
   link.href = url;
-  link.download = `report-${taskId}${template === "obsidian" ? "-obsidian" : ""}.md`;
+  link.download = `report-${taskId}${template === "standard" ? "" : `-${template}`}.md`;
   link.click();
   URL.revokeObjectURL(url);
 }
 
-type Template = "standard" | "obsidian";
+type Template = "standard" | "obsidian" | "trace";
 
 export function ReportTab({ taskId }: { taskId: string }) {
   const viewport = React.useRef<HTMLElement>(null);
@@ -212,7 +212,7 @@ export function ReportTab({ taskId }: { taskId: string }) {
     refetch,
   } = useQuery({
     queryKey: ["taskReport", taskId, template],
-    queryFn: () => api.report(taskId, template === "obsidian" ? "obsidian" : undefined),
+    queryFn: () => api.report(taskId, template === "standard" ? undefined : template),
     gcTime: 0,
   });
   const [raw, setRaw] = React.useState(false);
@@ -235,6 +235,7 @@ export function ReportTab({ taskId }: { taskId: string }) {
           >
             <option value="standard">{t("Standard")}</option>
             <option value="obsidian">{t("Obsidian (PNPT)")}</option>
+            <option value="trace">{t("Agent trace")}</option>
           </NativeSelect>
           {available && (
             <>

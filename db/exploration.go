@@ -2954,6 +2954,17 @@ func scanActivityDetail(rows *sql.Rows) (Activity, error) {
 	return a, err
 }
 
+// ActivityDetailsByIDs is ActivityByIDs without the thinking exclusion, for
+// trace/report rendering that needs the recorded reasoning text too.
+func (s *ExplorationStore) ActivityDetailsByIDs(ids []int64) ([]Activity, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	marks, args := inListArgs(s.expID, ids)
+	return queryList(s.db, scanActivityDetail, `SELECT id, node_id, COALESCE(kind,''), COALESCE(tool,''), is_error, COALESCE(detail,'')
+FROM activity WHERE exploration_id=$1 AND id IN (`+marks+`) ORDER BY id`, args...)
+}
+
 // ActivityByIDsForTerminalIntents is the inherited-detail read boundary. It
 // deliberately excludes node-less planner/main rows, non-intent activities, live
 // source work, and thinking. Local callers that need legacy behavior use

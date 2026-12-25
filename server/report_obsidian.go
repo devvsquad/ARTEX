@@ -29,12 +29,29 @@ func (s *Server) fillObsidianReport(t *Task, taskID int64, in *report.Input) {
 			in.Goals = append(in.Goals, report.GoalRecord{ID: n.ID, State: n.State, Text: p.Text})
 		}
 	}
-	in.Activities = s.taskActivityLog(t)
+	in.Activities = toolUseOnly(s.taskTraceLog(t), 500)
 }
 
-// taskActivityLog pairs each worker tool_use with its tool_result detail, so
-// the report's command log carries the exact command and result excerpt.
-func (s *Server) taskActivityLog(t *Task) []report.ActivityLog {
+// toolUseOnly keeps tool-call entries, newest limit first (entries arrive in
+// ascending order), for the Obsidian command log.
+func toolUseOnly(entries []report.ActivityLog, limit int) []report.ActivityLog {
+	var out []report.ActivityLog
+	for _, e := range entries {
+		if e.Kind == "tool_use" {
+			out = append(out, e)
+		}
+	}
+	if len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out
+}
+
+// taskTraceLog builds the full action-and-reasoning log: every worker's (and
+// the planner's) tool calls paired with their results, thinking excerpts, and
+// final outputs, each tagged with the intent it belongs to. This is what the
+// trace template renders; the Obsidian command log filters it down.
+func (s *Server) taskTraceLog(t *Task) []report.ActivityLog {
 	var items []db.Activity
 	since := int64(0)
 	for {
@@ -52,6 +69,18 @@ func (s *Server) taskActivityLog(t *Task) []report.ActivityLog {
 		since = page[len(page)-1].ID
 	}
 
+	// Intent labels for the context headers.
+	intentLabel := map[int64]string{}
+	if intents, err := t.Store.ListAllByKind(db.KindIntent, 500); err == nil {
+		for _, n := range intents {
+			var p struct {
+				Summary string `json:"summary"`
+			}
+			_ = json.Unmarshal(n.Payload, &p)
+			intentLabel[n.ID] = p.Summary
+		}
+	}
+
 	results := map[string]db.Activity{}
 	for _, a := range items {
 		if a.Kind == "tool_result" && a.ToolUseID != "" {
@@ -65,21 +94,28 @@ func (s *Server) taskActivityLog(t *Task) []report.ActivityLog {
 		hasResult   bool
 	}
 	var calls []call
+	// Everything the trace renders: tool calls, reasoning, final outputs —
+	// planner included (its reasoning is the "why" behind steering).
 	for _, a := range items {
-		if a.Kind != "tool_use" || a.Worker == "" || a.Worker == "planner" {
+		if a.Worker == "" {
 			continue
 		}
-		c := call{use: a}
-		if r, ok := results[a.ToolUseID]; ok && a.ToolUseID != "" {
-			c.result, c.hasResult = r, true
+		switch a.Kind {
+		case "tool_use":
+			c := call{use: a}
+			if r, ok := results[a.ToolUseID]; ok && a.ToolUseID != "" {
+				c.result, c.hasResult = r, true
+			}
+			calls = append(calls, c)
+		case "thinking", "result":
+			calls = append(calls, call{use: a})
 		}
-		calls = append(calls, c)
 	}
-	// Match report.ObsidianMarkdown's bound so only the newest calls need their
+	// Match report.TraceMarkdown's bound so only the newest entries need their
 	// detail blobs loaded.
-	const maxCalls = 500
-	if len(calls) > maxCalls {
-		calls = calls[len(calls)-maxCalls:]
+	const maxEntries = 1500
+	if len(calls) > maxEntries {
+		calls = calls[len(calls)-maxEntries:]
 	}
 
 	ids := make([]int64, 0, len(calls)*2)
@@ -90,7 +126,7 @@ func (s *Server) taskActivityLog(t *Task) []report.ActivityLog {
 		}
 	}
 	details := map[int64]string{}
-	if det, err := t.Store.ActivityByIDs(ids); err == nil {
+	if det, err := t.Store.ActivityDetailsByIDs(ids); err == nil {
 		for _, d := range det {
 			details[d.ID] = d.Detail
 		}
@@ -98,13 +134,28 @@ func (s *Server) taskActivityLog(t *Task) []report.ActivityLog {
 
 	out := make([]report.ActivityLog, 0, len(calls))
 	for _, c := range calls {
-		entry := report.ActivityLog{ID: c.use.ID, CreatedAt: c.use.CreatedAt, Worker: c.use.Worker, Tool: c.use.Tool, Input: details[c.use.ID]}
-		if c.hasResult {
-			entry.Result = details[c.result.ID]
-			entry.ResultID = c.result.ID
-			entry.IsError = c.result.IsError
+		kind := c.use.Kind
+		tool := c.use.Tool
+		var result string
+		var resultID int64
+		var isError bool
+		var nodeID int64
+		if c.use.NodeID != nil {
+			nodeID = *c.use.NodeID
 		}
-		out = append(out, entry)
+		if kind == "tool_use" {
+			if c.hasResult {
+				result, resultID, isError = details[c.result.ID], c.result.ID, c.result.IsError
+			}
+		} else {
+			tool = map[string]string{"thinking": "reasoning", "result": "final"}[kind]
+		}
+		out = append(out, report.ActivityLog{
+			ID: c.use.ID, CreatedAt: c.use.CreatedAt, Worker: c.use.Worker,
+			Kind: kind, Tool: tool,
+			Input: details[c.use.ID], Result: result, ResultID: resultID, IsError: isError,
+			NodeID: nodeID, NodeLabel: intentLabel[nodeID],
+		})
 	}
 	return out
 }

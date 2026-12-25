@@ -52,6 +52,12 @@ func TestReportObsidianTemplate(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := task.Store.AppendActivity(db.Activity{
+		Worker: "work#1", Kind: "thinking",
+		Detail: "Three open ports; web first, then credentials.",
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
@@ -95,5 +101,20 @@ func TestReportObsidianTemplate(t *testing.T) {
 	}
 	if !strings.Contains(standard, "# Penetration Test Report — obsidian lab") {
 		t.Errorf("default report changed:\n%s", standard)
+	}
+
+	trace := get("/api/report?task=" + task.ID + "&template=trace")
+	for _, want := range []string{
+		`title: "Agent trace — obsidian lab"`,
+		"# Agent trace — obsidian lab",
+		"## Worker work#1",
+		"**Bash**",
+		"nmap -sV 10.129.8.141",
+		"22/tcp open ssh",
+		"*reasoning* — Three open ports; web first, then credentials.",
+	} {
+		if !strings.Contains(trace, want) {
+			t.Errorf("trace missing %q:\n%s", want, trace)
+		}
 	}
 }

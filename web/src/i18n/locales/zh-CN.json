@@ -3076,5 +3076,6 @@
   "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.": "已保存一个代理（已隐藏）。输入新地址可替换它，或点击清除改为直连。",
   "Report template": "报告模板",
   "Standard": "标准",
-  "Obsidian (PNPT)": "Obsidian (PNPT)"
+  "Obsidian (PNPT)": "Obsidian (PNPT)",
+  "Agent trace": "智能体轨迹"
 }

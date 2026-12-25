@@ -19,18 +19,24 @@ type GoalRecord struct {
 	Text  string
 }
 
-// ActivityLog is one worker tool call paired with its result, used for the
-// Obsidian report's command log. Input is the tool-use detail blob; Result is
-// the matching tool-result detail (empty when none was recorded).
+// ActivityLog is one activity entry: a worker tool call paired with its
+// result, a reasoning (thinking) excerpt, or a final output. Kind selects
+// which; Tool is the tool name for tool calls and a kind label otherwise.
+// Input is the tool-use detail blob / reasoning text; Result is the matching
+// tool-result detail (empty when none was recorded). NodeID/NodeLabel carry
+// the intent the entry belongs to (0/"" when unknown).
 type ActivityLog struct {
 	ID        int64
 	CreatedAt time.Time
 	Worker    string
+	Kind      string
 	Tool      string
 	Input     string
 	Result    string
 	ResultID  int64
 	IsError   bool
+	NodeID    int64
+	NodeLabel string
 }
 
 // Obsidian report bounds. `shortcut:` the activity log is bounded to the newest
@@ -64,12 +70,14 @@ func ObsidianMarkdown(in Input) string {
 		// ARTEX has no client field; the task description is the engagement, not a client.
 		{"Client / organization", "Not recorded"},
 		{"Engagement name", title},
+		{"Document ID", nz(in.DocID, "Not recorded")},
 		{"Engagement type", "Not recorded"},
 		{"Test model", "Not recorded"},
 		{"Test window (UTC)", reportWindow(in.StartedAt, in.GeneratedAt)},
 		{"Report version / date", fmt.Sprintf("v1.0 — %s", reportDate(in.GeneratedAt))},
 		{"Prepared by", "ARTEX automated agent"},
-		{"Reviewed by", "Not recorded"},
+		{"Review status", nz(in.ReviewStatus, "Not recorded")},
+		{"Intended audience", nz(in.Audience, "Not recorded")},
 		{"Classification", "Confidential"},
 		{"Authorization reference", "Not recorded"},
 		{"Distribution list", "Not recorded"},
@@ -78,6 +86,16 @@ func ObsidianMarkdown(in Input) string {
 		fmt.Fprintf(&b, "| %s | %s |\n", mdCell(r[0]), mdCell(r[1]))
 	}
 	b.WriteString("\n")
+	b.WriteString("**Revision history**\n\n")
+	if len(in.Revisions) == 0 {
+		b.WriteString("No revisions recorded (v1.0 is the initial issue).\n\n")
+	} else {
+		b.WriteString("| Version | Date (UTC) | Change | Responsible role |\n|---|---|---|---|\n")
+		for _, r := range in.Revisions {
+			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", mdCell(r.Version), mdCell(r.Date), mdCell(r.Summary), mdCell(r.Role))
+		}
+		b.WriteString("\n")
+	}
 	goals := append([]GoalRecord(nil), in.Goals...)
 	sort.SliceStable(goals, func(i, j int) bool { return goals[i].ID < goals[j].ID })
 
@@ -536,6 +554,12 @@ func writeObsidianFrontmatter(b *strings.Builder, taskID, taskStatus, title stri
 	fmt.Fprintf(b, "title: %s\n", yamlQuote("Penetration Test Report — "+title))
 	fmt.Fprintf(b, "task_id: %s\n", yamlQuote(taskID))
 	fmt.Fprintf(b, "task_status: %s\n", yamlQuote(taskStatus))
+	if in.DocID != "" {
+		fmt.Fprintf(b, "document_id: %s\n", yamlQuote(in.DocID))
+	}
+	if in.ReviewStatus != "" {
+		fmt.Fprintf(b, "review_status: %s\n", yamlQuote(in.ReviewStatus))
+	}
 	fmt.Fprintf(b, "report_version: %s\n", yamlQuote("v1.0"))
 	fmt.Fprintf(b, "generated_at: %s\n", yamlQuote(utcStamp(in.GeneratedAt)))
 	if !in.StartedAt.IsZero() {
