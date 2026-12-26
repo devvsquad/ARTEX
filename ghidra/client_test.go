@@ -323,3 +323,71 @@ func TestClient_TrimsJobIDInRequestPath(t *testing.T) {
 		}
 	}
 }
+
+func TestClient_DecompileFallsBackToListingOn404(t *testing.T) {
+	var listingHit bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v1/results/j1/function/0x005edf40/decompile":
+			// Sidecar 1.2.1 defect: the dedicated route 404s even for
+			// functions that carry decompilation data.
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"detail":"decompile not found"}`)
+		case r.URL.Path == "/v1/results/j1/functions":
+			listingHit = true
+			if q := r.URL.Query().Get("q"); q != "5edf40" {
+				t.Errorf("listing search q = %q, want the unpadded hex digits", q)
+			}
+			_, _ = io.WriteString(w, `{"items":[`+
+				`{"addr":"0x5cf810","canonical_name":"entry","decompile":{"code":"other"}},`+
+				`{"addr":"0x005edf40","canonical_name":"FUN_005edf40","decompile":{"code":"pseudocode for FUN_005edf40"}}]}`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+
+	got, err := New(srv.URL, "").Decompile(context.Background(), "j1", "0x005edf40")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !listingHit {
+		t.Error("fallback never queried the functions listing")
+	}
+	if !strings.Contains(string(got), "pseudocode for FUN_005edf40") {
+		t.Fatalf("fallback returned the wrong entry: %s", got)
+	}
+}
+
+func TestClient_DecompilePrefersDedicatedRoute(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/results/j1/function/0x401000/decompile" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		_, _ = io.WriteString(w, `{"code":"dedicated"}`)
+	}))
+	defer srv.Close()
+
+	got, err := New(srv.URL, "").Decompile(context.Background(), "j1", "0x401000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "dedicated") {
+		t.Fatalf("body = %s", got)
+	}
+}
+
+func TestClient_NormalizeHex(t *testing.T) {
+	cases := map[string]string{
+		"0x005EDF40": "5edf40",
+		"0x5edf40":   "5edf40",
+		"0x0":        "0",
+		"0x":         "0",
+		"  0x10 ":    "10",
+	}
+	for in, want := range cases {
+		if got := normalizeHex(in); got != want {
+			t.Errorf("normalizeHex(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

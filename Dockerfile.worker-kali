@@ -62,7 +62,8 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       feroxbuster medusa evil-winrm bettercap tcpdump tshark aircrack-ng \
-      testssl.sh eyewitness netcat-openbsd bind9-dnsutils tmux jq openssh-client perl; \
+      testssl.sh eyewitness netcat-openbsd bind9-dnsutils tmux jq openssh-client perl \
+      binutils-multiarch rustscan theharvester; \
     rm -rf /var/lib/apt/lists/*
 
 # Frida Python client pinned to match Dockerfile.mcp-rea / REA MCP.

@@ -185,6 +185,8 @@ for key_len in range(8, 33):
 
 HMAC constructions (`H(key XOR opad || H(key XOR ipad || message))`) are not vulnerable to length extension. If you identify HMAC in use, pivot to other attack vectors.
 
+**Trigger rule — read this before declaring any MAC unforgeable:** whenever source code or observed behavior computes a signature as `sig = H(secret || data)` (secret *prepended*, plain hash — not HMAC), that is the textbook hash length-extension construction and you MUST attempt the extension before concluding the chain is sealed. Record the construction itself as a fact (`sha512(key + manifest)`-style), not just the access-control gates around it. A negative result on a different forgery idea (replay, empty key, verbatim copy) never falsifies length extension. HashPump and hashpumpy cover MD5/SHA1/SHA256 only — for **SHA-512** (and other 64-bit-digest variants) use `hash_extender`, or implement the extension directly: resume SHA-512 from the known digest mid-state (8×64-bit words + 128-bit bit-length), emit `orig_data ‖ glue_padding ‖ appended_data`, and derive the new digest — the appended data is authenticated without the key. Brute the secret length over a small range when it is not documented.
+
 ---
 
 ## RSA Attacks

@@ -301,6 +301,11 @@ func (c *Client) Functions(ctx context.Context, id, search string, offset, limit
 }
 
 // Decompile calls GET /v1/results/{id}/function/{addr}/decompile.
+//
+// Sidecar build 1.2.1 ships a broken dedicated route: it answers HTTP 404
+// "decompile not found" even for function entries that carry decompilation
+// data. When that happens, fall back to the functions listing, whose items
+// embed the full decompile object, and return the matching entry.
 func (c *Client) Decompile(ctx context.Context, id, addr string) (json.RawMessage, error) {
 	cleanID, err := validID(id)
 	if err != nil {
@@ -310,7 +315,66 @@ func (c *Client) Decompile(ctx context.Context, id, addr string) (json.RawMessag
 	if err != nil {
 		return nil, err
 	}
-	return c.do(ctx, http.MethodGet, "/v1/results/"+url.PathEscape(cleanID)+"/function/"+url.PathEscape(cleanAddr)+"/decompile", nil, nil, "")
+	res, err := c.do(ctx, http.MethodGet, "/v1/results/"+url.PathEscape(cleanID)+"/function/"+url.PathEscape(cleanAddr)+"/decompile", nil, nil, "")
+	if err == nil {
+		return res, nil
+	}
+	if !isNotFound(err) {
+		return nil, err
+	}
+	return c.decompileViaListing(ctx, cleanID, cleanAddr)
+}
+
+// isNotFound reports whether err is the client's HTTP 404 error. do wraps the
+// sidecar status into the error text, so this matches on the marker it writes.
+func isNotFound(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "ghidra returned HTTP 404")
+}
+
+// decompileViaListing recovers one function's decompilation through the
+// functions listing (GET /v1/results/{id}/functions), whose items embed the
+// decompile object. The listing's q filter matches addresses, so the search
+// narrows to the hex digits; the final match is on the normalized form so
+// padded and unpadded spellings compare equal.
+func (c *Client) decompileViaListing(ctx context.Context, id, addr string) (json.RawMessage, error) {
+	search := normalizeHex(addr)
+	res, err := c.Functions(ctx, id, search, 0, 200)
+	if err != nil {
+		return nil, err
+	}
+	var page struct {
+		Items []struct {
+			Addr      string          `json:"addr"`
+			Decompile json.RawMessage `json:"decompile"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(res, &page); err != nil {
+		return nil, fmt.Errorf("parse ghidra functions listing: %w", err)
+	}
+	want := normalizeHex(addr)
+	for _, it := range page.Items {
+		if normalizeHex(it.Addr) != want {
+			continue
+		}
+		if len(it.Decompile) == 0 {
+			return nil, fmt.Errorf("ghidra: function %s carries no decompilation in the listing", addr)
+		}
+		return it.Decompile, nil
+	}
+	return nil, fmt.Errorf("ghidra: function %s not found in the listing fallback", addr)
+}
+
+// normalizeHex canonicalizes a hex address: lowercase, no 0x prefix, no
+// leading zeros, so padded and unpadded spellings of one address compare
+// equal.
+func normalizeHex(a string) string {
+	a = strings.ToLower(strings.TrimSpace(a))
+	a = strings.TrimPrefix(a, "0x")
+	a = strings.TrimLeft(a, "0")
+	if a == "" {
+		a = "0"
+	}
+	return a
 }
 
 // Xrefs calls GET /v1/results/{id}/xrefs/{addr}.
