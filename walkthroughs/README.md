@@ -16,6 +16,7 @@ Sources:
 
 | Machine | Platform | Difficulty | Chain (one line) | Walkthrough |
 |---|---|---|---|---|
+| FailStation (10.129.9.185) | HTB, Linux | Medium | FSSV save Lua RCE → /proc DB creds → leaderboard SSTI (user flag) → SHA-512 length extension → root | [README](htb-10.129.9.185/README.md) |
 | 10.129.8.141 (`cap`) | HTB, Linux | Easy | IDOR on /data/N → admin PCAP → FTP creds → SSH as nathan → cap_setuid python3.8 → root | [README](htb-10.129.8.141/README.md) |
 
 ## Conventions
