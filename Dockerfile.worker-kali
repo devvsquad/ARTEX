@@ -34,6 +34,7 @@ COPY landlock/ ./landlock/
 COPY sandbox/ ./sandbox/
 COPY internal/managementnet/ ./internal/managementnet/
 COPY internal/clihelp/ ./internal/clihelp/
+COPY internal/proxyguard/ ./internal/proxyguard/
 COPY android/ ./android/
 COPY cmd/artex-exec-wrap/ ./cmd/artex-exec-wrap/
 COPY cmd/artex-nmap/ ./cmd/artex-nmap/
@@ -48,6 +49,16 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldfl
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/adb ./cmd/artex-adb \
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-android-surface ./cmd/artex-android-surface
 
+# Offensive web-recon Go tools, pinned to release tags fetched at authoring time
+# (gf has no release tags — pinned to latest commit via @latest at build time).
+RUN set -eux; \
+    export GOTOOLCHAIN=auto; \
+    go install github.com/projectdiscovery/katana/cmd/katana@v1.9.0 \
+ && go install github.com/lc/gau/v2/cmd/gau@v2.2.4 \
+ && go install github.com/tomnomnom/waybackurls@v0.1.0 \
+ && go install github.com/tomnomnom/gf@latest; \
+    cp /go/bin/katana /go/bin/gau /go/bin/waybackurls /go/bin/gf /out/
+
 # Local kali-master:latest (arm64) digest: full Kali toolset + metasploit.
 FROM kali-master:latest@sha256:71ba2839de68199f6da04fb780b57180114f1394537dbcc3842a71a96b62451e
 ARG TARGETARCH
@@ -57,13 +68,17 @@ ARG FRIDA_VERSION=17.23.2
 ARG FRIDA_TOOLS_VERSION=14.11.0
 
 # Add the Kali tools missing from kali-master: feroxbuster, medusa, evil-winrm,
-# bettercap, tcpdump, tshark, aircrack-ng, testssl.sh, eyewitness + basic CLI.
+# bettercap, tcpdump, tshark, aircrack-ng, testssl.sh, eyewitness + basic CLI,
+# plus the offensive gap set: padding oracle / hash length extension, SNMP/NetBIOS/
+# enum recon, XSS scanner, pwntools, and build tooling for the source-built tools below.
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       feroxbuster medusa evil-winrm bettercap tcpdump tshark aircrack-ng \
       testssl.sh eyewitness netcat-openbsd bind9-dnsutils tmux jq openssh-client perl \
-      binutils-multiarch rustscan theharvester; \
+      binutils-multiarch rustscan theharvester \
+      padbuster nbtscan snmpcheck enum4linux-ng xsstrike \
+      python3-pwntools make git libssl-dev; \
     rm -rf /var/lib/apt/lists/*
 
 # Frida Python client pinned to match Dockerfile.mcp-rea / REA MCP.
@@ -71,6 +86,28 @@ RUN set -eux; \
     pip3 install --break-system-packages --no-cache-dir \
       "frida==${FRIDA_VERSION}" "frida-tools==${FRIDA_TOOLS_VERSION}"; \
     python3 -c 'import frida, sys; assert frida.__version__ == sys.argv[1], frida.__version__' "${FRIDA_VERSION}"
+
+# AD certificate-abuse and coercion tooling (unpinned: fast-moving targets,
+# current version is what a live engagement wants).
+RUN pip3 install --break-system-packages --no-cache-dir certipy-ad Coercer
+
+# Source-built tools absent from Kali repos: hash_extender (MD4/MD5/SHA1/SHA256/
+# SHA512 length-extension) and RsaCtfTool.
+RUN set -eux; \
+    git clone --depth 1 https://github.com/iagox86/hash_extender /tmp/hash_extender; \
+    make -C /tmp/hash_extender hash_extender; \
+    install -m 0755 /tmp/hash_extender/hash_extender /usr/local/bin/hash_extender; \
+    rm -rf /tmp/hash_extender; \
+    git clone --depth 1 https://github.com/RsaCtfTool/RsaCtfTool /opt/RsaCtfTool; \
+    pip3 install --break-system-packages --no-cache-dir -r /opt/RsaCtfTool/requirements.txt; \
+    pip3 install --break-system-packages --no-cache-dir /opt/RsaCtfTool; \
+    printf '#!/bin/sh\nexec python3 -c "from certipy.entry import main; main()" "$@"\n' > /usr/local/bin/certipy; \
+    chmod 0755 /usr/local/bin/certipy; \
+    mkdir -p /home/exec/.gf /opt/gf-patterns; \
+    git clone --depth 1 https://github.com/tomnomnom/gf /tmp/gf; \
+    cp /tmp/gf/examples/*.json /opt/gf-patterns/ 2>/dev/null || true; \
+    ln -sf /opt/gf-patterns /home/exec/.gf; \
+    rm -rf /tmp/gf
 
 # Worker user + dirs (uid/gid 10001 as in CONTRACT.md §4).
 RUN set -eux; \
@@ -113,6 +150,11 @@ COPY --from=wrap-build /out/artex-android-surface /usr/local/bin/artex-android-s
 RUN chmod 0755 /usr/local/bin/artex-android-surface
 COPY --from=wrap-build /out/ffuf /usr/local/bin/ffuf
 RUN chmod 0755 /usr/local/bin/ffuf
+COPY --from=wrap-build /out/katana /usr/local/bin/katana
+COPY --from=wrap-build /out/gau /usr/local/bin/gau
+COPY --from=wrap-build /out/waybackurls /usr/local/bin/waybackurls
+COPY --from=wrap-build /out/gf /usr/local/bin/gf
+RUN chmod 0755 /usr/local/bin/katana /usr/local/bin/gau /usr/local/bin/waybackurls /usr/local/bin/gf
 
 COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
