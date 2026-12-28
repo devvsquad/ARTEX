@@ -1,6 +1,6 @@
 <!--
 Source: solved live by ARTEX (autonomous agent) 2026-12-26, authorized HackTheBox
-lab machine (Release Arena). Evidence: reports/htb-10.129.9.185-2026-12-26/
+lab machine (Release Arena). Evidence: reports/htb-failstation-2026-12-26/
 (full REPORT.md sections 0-11 with verbatim PoCs, findings #12-#15, and the
 complete AGENT-TRACE.md).
 Machine: HTB FailStation (medium Linux) — storefront + cloud-save service +

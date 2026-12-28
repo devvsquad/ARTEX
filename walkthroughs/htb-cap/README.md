@@ -1,6 +1,6 @@
 <!--
 Source: solved live by ARTEX (autonomous agent) 2026-12-24, authorized HackTheBox
-lab machine. Evidence: reports/htb-10.129.8.141-2026-12-24/ (full REPORT.md with
+lab machine. Evidence: reports/htb-cap-2026-12-24/ (full REPORT.md with
 verbatim PoCs, findings 2/3/4).
 Machine: HTB "Security Dashboard" box, 10.129.8.141 (hostname `cap`), easy Linux.
 -->
@@ -79,6 +79,6 @@ instant root. GTFOBins `cap_setuid` technique; no sudo/cron/kernel bug needed.
 
 ## Patch pointers
 
-See `reports/htb-10.129.8.141-2026-12-24/vulnerabilities.md`: require auth +
+See `reports/htb-cap-2026-12-24/vulnerabilities.md`: require auth +
 ownership checks on `/data/<id>`/`/download/<id>`, disable SSH password auth,
 rotate the exposed credential, drop `cap_setuid` from interpreters.

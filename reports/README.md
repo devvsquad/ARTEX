@@ -1,7 +1,10 @@
 # ARTEX engagement reports
 
 Machine-generated and curated reports from ARTEX penetration-testing
-engagements. One directory per engagement.
+engagements. One directory per machine, named for the MACHINE (the durable
+key — HTB instance IPs rotate, names persist): `htb-<machine-name>-<date>/`.
+The instance IP lives in the index table and the report document-control
+block, never in the directory name.
 
 Process docs (all documentation-only, synthetic examples):
 
@@ -17,9 +20,9 @@ Solved-machine walkthroughs live in [`../walkthroughs/`](../walkthroughs/).
 
 | Engagement | Date | Target | Result |
 |---|---|---|---|
-| [HTB Hard Linux — Takeoff, 10.129.10.96](htb-takeoff-10.129.10.96-2026-12-27/) | 2026-12-27 | HackTheBox machines lab (authorized) | 15 findings (9 critical: notes-SSTI → forged-QR RCE → n8n root → bind-mount host root), user + root flags captured |
-| [HTB Medium Linux — FailStation, 10.129.9.185](htb-10.129.9.185-2026-12-26/) | 2026-12-26 | HackTheBox machines lab (authorized) | 4 confirmed critical findings (FSSV Lua RCE, `/proc` secret exposure → DB write, leaderboard SSTI, SHA-512 length extension), user + root flags captured |
-| [HTB Easy Linux — 10.129.8.141 (`cap`)](htb-10.129.8.141-2026-12-24/) | 2026-12-24 | HackTheBox machines lab (authorized) | 3 confirmed findings (1 critical, 2 high), user + root flags captured |
+| [HTB Hard Linux — Takeoff, 10.129.10.96](htb-takeoff-2026-12-27/) | 2026-12-27 | HackTheBox machines lab (authorized) | 15 findings (9 critical: notes-SSTI → forged-QR RCE → n8n root → bind-mount host root), user + root flags captured |
+| [HTB Medium Linux — FailStation, 10.129.9.185](htb-failstation-2026-12-26/) | 2026-12-26 | HackTheBox machines lab (authorized) | 4 confirmed critical findings (FSSV Lua RCE, `/proc` secret exposure → DB write, leaderboard SSTI, SHA-512 length extension), user + root flags captured |
+| [HTB Easy Linux — 10.129.8.141 (`cap`)](htb-cap-2026-12-24/) | 2026-12-24 | HackTheBox machines lab (authorized) | 3 confirmed findings (1 critical, 2 high), user + root flags captured |
 
 ## Engagement folder layout
 
