@@ -70,6 +70,11 @@ type Task struct {
 	CoverageEnabled bool `json:"coverage_enabled"`
 	// TaskMode selects existential goal completion ("goal", default) vs
 	// Active-SLAM exhaustive frontier coverage ("coverage").
+	// AdviseOnly (PNPT mode) turns the task's agents into examination advisors:
+	// acting tools (Bash, network access, wire requests, MCP unlock) are filtered
+	// from their tool lists and the advisor gates join the system prompts — the
+	// agents output commands + methodology + reasoning, the human executes.
+	AdviseOnly          bool     `json:"advise_only"`
 	TaskMode            string   `json:"task_mode"`
 	CoverageProfile     string   `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses []string `json:"coverage_risk_classes,omitempty"`
