@@ -56,8 +56,9 @@ RUN set -eux; \
     go install github.com/projectdiscovery/katana/cmd/katana@v1.9.0 \
  && go install github.com/lc/gau/v2/cmd/gau@v2.2.4 \
  && go install github.com/tomnomnom/waybackurls@v0.1.0 \
- && go install github.com/tomnomnom/gf@latest; \
-    cp /go/bin/katana /go/bin/gau /go/bin/waybackurls /go/bin/gf /out/
+ && go install github.com/tomnomnom/gf@latest \
+ && go install github.com/ropnop/kerbrute@v1.0.3; \
+    cp /go/bin/katana /go/bin/gau /go/bin/waybackurls /go/bin/gf /go/bin/kerbrute /out/
 
 # Local kali-master:latest (arm64) digest: full Kali toolset + metasploit.
 FROM kali-master:latest@sha256:71ba2839de68199f6da04fb780b57180114f1394537dbcc3842a71a96b62451e
@@ -122,10 +123,6 @@ RUN set -eux; \
       install -m 0755 /tmp/${c} /usr/local/bin/ligolo-${c}; \
       rm -f /tmp/ligolo-${c}.tgz /tmp/${c}; \
     done; \
-    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
-      "https://github.com/ropnop/kerbrute/releases/download/v1.0.3/kerbrute_linux_${TARGETARCH}" \
-      -o /usr/local/bin/kerbrute; \
-    chmod 0755 /usr/local/bin/kerbrute; \
     apt-get update; \
     apt-get install -y --no-install-recommends sshuttle; \
     rm -rf /var/lib/apt/lists/*
@@ -175,7 +172,8 @@ COPY --from=wrap-build /out/katana /usr/local/bin/katana
 COPY --from=wrap-build /out/gau /usr/local/bin/gau
 COPY --from=wrap-build /out/waybackurls /usr/local/bin/waybackurls
 COPY --from=wrap-build /out/gf /usr/local/bin/gf
-RUN chmod 0755 /usr/local/bin/katana /usr/local/bin/gau /usr/local/bin/waybackurls /usr/local/bin/gf
+COPY --from=wrap-build /out/kerbrute /usr/local/bin/kerbrute
+RUN chmod 0755 /usr/local/bin/katana /usr/local/bin/gau /usr/local/bin/waybackurls /usr/local/bin/gf /usr/local/bin/kerbrute
 
 COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
