@@ -1,6 +1,6 @@
 import ts from "typescript";
 
-import { duplicateDictionaryKeys, literalTranslationKeys } from "./i18n-keys.mjs";
+import { duplicateDictionaryKeys, literalTranslationKeys, placeholders, preservesFormatting } from "./i18n-keys.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -39,6 +39,42 @@ test("duplicate dictionary keys are reported once, including equivalent JSON esc
 test("only top-level dictionary keys count, regardless of repeated values or nested names", () => {
   const source = '{"Name": "Save", "name": "Save", "Nested": {"Name": "Save"}}';
   assert.deepEqual(duplicateDictionaryKeys("fr.json", source), []);
+});
+
+test("translations preserve template actions and UI placeholders, including repeated names", () => {
+  const key = "{count}: {{.Title}} {{json .Value}} {{.Title}}";
+  assert.equal(placeholders(key), placeholders("{{json .Value}} {{.Title}} {{.Title}} ({count})"));
+  for (const value of [
+    key.replace("{{.Title}}", ""),
+    key.replace("{{.Title}}", "{{.Titre}}"),
+    key.replace("{{json .Value}}", "{{.Value}}"),
+    key.replace("{{.Title}}", "{.Title}"),
+    key.replace("{count}", "{total}"),
+  ]) {
+    assert.notEqual(placeholders(key), placeholders(value), value);
+  }
+});
+
+test("translations can reorder intact formatting spans and retain literal angle brackets", () => {
+  const key = "<b>Open</b> <code>File</code>";
+  assert.ok(preservesFormatting(key, "<code>Fichier</code> <b>Ouvrir</b>"));
+  assert.ok(preservesFormatting(key, "<b>Ouvrir</b>\n<code>Fichier</code>"));
+  assert.ok(preservesFormatting("Size < 10", "Taille < 10"));
+});
+
+test("translations must keep each formatting span intact", () => {
+  const key = "<b>Open</b> <code>File</code>";
+  for (const value of [
+    "Ouvrir <code>Fichier</code>",
+    "<b>Ou\nvrir</b> <code>Fichier</code>",
+    "<b>Ouvrir</b> <b>Fichier</b>",
+    "<b>Ouvrir</code> <code>Fichier</b>",
+    "<b>Ouvrir <code>Fichier</code></b>",
+    "<b>Ouvrir</b> <code>Fichier</code></b>",
+  ]) {
+    assert.equal(preservesFormatting(key, value), false, value);
+  }
+  assert.equal(preservesFormatting("<b>One</b> <b>Two</b>", "<b>Un et deux</b>"), false);
 });
 
 const sourceURL = new URL("../src/i18n/index.ts", import.meta.url);
