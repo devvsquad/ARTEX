@@ -127,6 +127,36 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends sshuttle; \
     rm -rf /var/lib/apt/lists/*
 
+# Post-exploitation + cross-platform pivot binaries, pre-baked (no runtime downloads).
+# linpeas/winpeas: peass-ng releases; pspy: DominicBreuker; chisel.exe/nc.exe: static Windows.
+ARG PEASS_VERSION=20261229-3640a0af
+RUN set -eux; \
+    mkdir -p /opt/tools/win; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      "https://github.com/peass-ng/PEASS-ng/releases/download/${PEASS_VERSION}/linpeas.sh" \
+      -o /opt/tools/linpeas.sh; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      "https://github.com/peass-ng/PEASS-ng/releases/download/${PEASS_VERSION}/winPEASany.exe" \
+      -o /opt/tools/win/winPEASany.exe; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      "https://github.com/DominicBreuker/pspy/releases/download/v1.2.1/pspy64" \
+      -o /opt/tools/pspy64; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      "https://github.com/jpillora/chisel/releases/download/v1.10.1/chisel_1.10.1_windows_amd64.gz" \
+      -o /tmp/chisel.exe.gz; \
+    gunzip -c /tmp/chisel.exe.gz > /opt/tools/win/chisel.exe; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.3/ligolo-ng_agent_0.9.3_windows_amd64.zip" \
+      -o /tmp/ligolo-win.zip; \
+    python3 -c "import zipfile; [zipfile.ZipFile('/tmp/ligolo-win.zip').extract(n, '/opt/tools/win') for n in zipfile.ZipFile('/tmp/ligolo-win.zip').namelist() if n.endswith('.exe')]"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      "https://github.com/nicocha30/ligolo-ng/releases/download/v0.9.3/ligolo-ng_proxy_0.9.3_windows_amd64.zip" \
+      -o /tmp/ligolo-win-proxy.zip; \
+    python3 -c "import zipfile; [zipfile.ZipFile('/tmp/ligolo-win-proxy.zip').extract(n, '/opt/tools/win') for n in zipfile.ZipFile('/tmp/ligolo-win-proxy.zip').namelist() if n.endswith('.exe')]"; \
+    chmod -R a+rX /opt/tools; \
+    rm -f /tmp/chisel.exe.gz /tmp/ligolo-win.zip /tmp/ligolo-win-proxy.zip; \
+    ls -la /opt/tools /opt/tools/win
+
 # Worker user + dirs (uid/gid 10001 as in CONTRACT.md §4).
 RUN set -eux; \
     getent group 10001 >/dev/null || groupadd -g 10001 exec; \
