@@ -109,6 +109,27 @@ RUN set -eux; \
     ln -sf /opt/gf-patterns /home/exec/.gf; \
     rm -rf /tmp/gf
 
+# Pivot toolkit: ligolo-ng (TUN pivot), kerbrute (Kerberos user enum), sshuttle.
+# ligolo asset names: ligolo-ng_agent_<ver>_linux_<GOARCH>.tar.gz (agent only;
+# the proxy runs on the operator host, but ship both for flexibility).
+ARG LIGOLO_VERSION=0.9.3
+RUN set -eux; \
+    for c in agent proxy; do \
+      curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+        "https://github.com/nicocha30/ligolo-ng/releases/download/v${LIGOLO_VERSION}/ligolo-ng_${c}_${LIGOLO_VERSION}_linux_${TARGETARCH}.tar.gz" \
+        -o /tmp/ligolo-${c}.tgz; \
+      tar -xzf /tmp/ligolo-${c}.tgz -C /tmp; \
+      install -m 0755 /tmp/${c} /usr/local/bin/ligolo-${c}; \
+      rm -f /tmp/ligolo-${c}.tgz /tmp/${c}; \
+    done; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      "https://github.com/ropnop/kerbrute/releases/download/v1.0.3/kerbrute_linux_${TARGETARCH}" \
+      -o /usr/local/bin/kerbrute; \
+    chmod 0755 /usr/local/bin/kerbrute; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends sshuttle; \
+    rm -rf /var/lib/apt/lists/*
+
 # Worker user + dirs (uid/gid 10001 as in CONTRACT.md §4).
 RUN set -eux; \
     getent group 10001 >/dev/null || groupadd -g 10001 exec; \
