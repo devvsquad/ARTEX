@@ -575,9 +575,21 @@ func workerSystemParts(proxyAddr, caCert, dataDir, runDir string) (staticPart, d
 	// caCert is present only when the recording MITM is on, which is exactly when
 	// the traffic_* tools are registered — so it gates the traffic-tool note.
 	// Optional finding guidance is added for every role after tool resolution.
-	staticPart = body + untrustedContentTail(body) + workerGrantsRule + workerTrafficBlock(caCert != "") + workerDebriefBlock()
+	staticPart = body + untrustedContentTail(body) + workerGrantsRule + workerTrafficBlock(caCert != "") + workerDebriefBlock() + sandboxEgressNote()
 	dynamicHead = workerArtifactSpec(runDir) + noiseProfileBlock()
 	return staticPart, dynamicHead
+}
+
+// sandboxEgressNote explains the sandbox network model so workers do not burn
+// turns rediscovering it: containers have no default route; every connection
+// flows through the per-task egress proxy (address in $http_proxy), whose
+// CONNECT tunnel reaches any in-scope host:port — including non-HTTP ports
+// such as SSH.
+func sandboxEgressNote() string {
+	if !SandboxRequired() {
+		return ""
+	}
+	return "\n\n**Sandbox egress**: this container has NO direct network route — a direct socket fails with ENETUNREACH even for in-scope hosts. Everything goes through the per-task egress proxy: HTTP(S) tools and curl use it automatically via $http_proxy. For any other TCP protocol, tunnel through it with CONNECT (allowed for every in-scope host:port), e.g. SSH: `ssh -o ProxyCommand='nc -X connect -x \"$http_proxy\" %h %p' user@host`, raw TCP: `nc -X connect -x \"$http_proxy\" host port`, socat: `socat - PROXY:\"${http_proxy#http://}\" host:port,proxyport=…`. Read the proxy host:port from $http_proxy at runtime — it changes per task."
 }
 
 func workerSystem(proxyAddr, caCert, dataDir, runDir string) string {

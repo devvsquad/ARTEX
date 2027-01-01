@@ -78,6 +78,10 @@ services:
       # Parts, not a pasted URL. PostgresDSN percent-encodes the password, so a
       # value with / ? % @ : or a space still connects. ARTEX_PG_DSN, when set,
       # would override these and is responsible for its own escaping.
+      # OOB interaction listener for blind-XXE / callback confirmation: the
+      # public base URL is the VPN-reachable form of the published port.
+      ARTEX_OOB_HTTP_ADDR: "0.0.0.0:9000"
+      ARTEX_OOB_PUBLIC_BASE_URL: "http://10.10.15.158:9000"
       ARTEX_PG_HOST: postgres
       ARTEX_PG_PORT: "5432"
       ARTEX_PG_USER: ${POSTGRES_USER:-artex}
@@ -215,6 +219,9 @@ services:
     ports:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"
+      # OOB interaction listener: published so an engagement target can call
+      # back over the VPN (ARTEX_OOB_PUBLIC_BASE_URL names the reachable form).
+      - "0.0.0.0:9000:9000"
     volumes:
       # Bind the runtime data directory (traffic index, task files, transcripts, etc.) to data/ in the project root,
       # so it is easy to inspect/back up on the host and survives container rebuilds.
