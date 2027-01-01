@@ -40,6 +40,9 @@ var toolRAGCore = map[string]bool{
 	"Bash": true, "Read": true, "Write": true, "Edit": true, "Grep": true, "LS": true, "py_exec": true,
 	"shell_open": true, "shell_send": true, "shell_read": true, "shell_close": true, "shell_list": true,
 	"RawHTTP": true, "WebFetch": true, "Skill": true,
+	// Sandbox exploitation executors: hiding them would bury the fastest path
+	// from a confirmed CVE/injection to exploitation.
+	"sqlmap_exec": true, "nuclei_exec": true,
 }
 
 // OperatorTool marks a custom tool of the operator, which the projection never

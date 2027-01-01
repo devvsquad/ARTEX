@@ -570,7 +570,7 @@ func resolveCatalogFallback(ctx context.Context, agentKey string, tools []actool
 		if agentKey == "worker" && t.Name() == "Grep" {
 			continue
 		}
-		if t.Name() == "cve_lookup" {
+		if t.Name() == "cve_lookup" || t.Name() == "cve_search" {
 			continue
 		}
 		if noSandbox {
@@ -612,12 +612,15 @@ func buildDomainReg(as *db.AssetStore) map[string]actool.CoreTool {
 func domainRegistryFromTools(tools []actool.CoreTool) map[string]actool.CoreTool {
 	reg := make(map[string]actool.CoreTool)
 	for _, t := range tools {
-		// cve_lookup requires the per-run task proxy and egress policy wired by
-		// Planner and Worker. A task-less server registry cannot safely provide
-		// those settings to custom agents, so keep it out of this injection path.
-		// py_exec runs in the environment and for the lifetime of one task; the
-		// registry copy would also bring it back to a worker that dropped it.
-		if t.Name() == "cve_lookup" || t.Name() == "py_exec" {
+		// cve_lookup and cve_search require the per-run task proxy and egress
+		// policy wired by Planner and Worker. A task-less server registry cannot
+		// safely provide those settings to custom agents, so keep them out of
+		// this injection path.
+		// py_exec, sqlmap_exec and nuclei_exec run in the environment and for
+		// the lifetime of one task; the registry copy would also bring them back
+		// to a worker that dropped them.
+		switch t.Name() {
+		case "cve_lookup", "cve_search", "py_exec", "sqlmap_exec", "nuclei_exec":
 			continue
 		}
 		reg[t.Name()] = t

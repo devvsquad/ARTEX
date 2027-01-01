@@ -908,12 +908,20 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// finding or a fact, or look up a test while executing an intent.
 		t.knowledgeLookup(),
 		t.cveLookup(),
+		// cve_search: NVD keyword/CPE search feeding CVE-driven exploitation
+		// (nuclei_exec with -id, sqlmap_exec on the matched endpoint).
+		t.cveSearch(),
 		// lease_status: check live per-host mutation leases before hitting lease conflicts.
 		t.leaseStatus(),
 		t.waitForLease(),
 		t.taskBriefTool(),
 		// py_exec: a Python interpreter that keeps its state between calls (py_exec.go).
 		t.pyExec(),
+		// Sandbox exploitation executors (sqlmap_exec.go, nuclei_exec.go): run the
+		// binaries inside the task sandbox so egress policy and recording apply.
+		// Both refuse with guidance when the sandbox or the binary is missing.
+		t.sqlmapExec(),
+		t.nucleiExec(),
 		// The following tools are still [not given] to workers, reserved for
 		// planner/main (reading context, cross-work retrospection are planning duties; a
 		// worker only executes and writes back its single intent):

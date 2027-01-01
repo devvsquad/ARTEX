@@ -12,6 +12,9 @@ import (
 // The gate scans every tool it does not know, so a domain tool added here has
 // to be added to the gate's list of tools without a target. py_exec is the
 // exception: its code connects to the targets it names, so the gate has to read it.
+// sqlmap_exec and nuclei_exec are sandbox execution tools that make network
+// connections to the target URL; they are not domain tools and are expected to
+// declare their target URL.
 func TestDomainToolsDeclareNoTarget(t *testing.T) {
 	seeds := BuiltinToolSeeds()
 	if len(seeds) < 20 {
@@ -26,6 +29,15 @@ func TestDomainToolsDeclareNoTarget(t *testing.T) {
 		if seed.Key == pyExecToolName {
 			if targets := intercept.ExtractTargets(seed.Key, []byte(`{"code":"urllib.request.urlopen('https://app.example.com:8443/')"}`)); len(targets) != 1 {
 				t.Errorf("%s: the gate reads targets %+v from its code, want one", seed.Key, targets)
+			}
+			continue
+		}
+		// Sandbox execution tools name their target in the input, so the gate
+		// must read it (they are not in noTargetTools): assert the opposite of
+		// the record tools above.
+		if seed.Key == sqlmapExecToolName || seed.Key == "nuclei_exec" {
+			if targets := intercept.ExtractTargets(seed.Key, []byte(`{"url":"https://app.example.com/login"}`)); len(targets) == 0 {
+				t.Errorf("%s: the gate reads no target from its url input", seed.Key)
 			}
 			continue
 		}
