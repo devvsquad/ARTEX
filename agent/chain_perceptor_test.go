@@ -1008,3 +1008,194 @@ func TestClassifyFindingVulnClassRejectsNegatedAndUnconfirmedRCE(t *testing.T) {
 		}
 	}
 }
+
+func TestCVENucleiVerificationChainPositive(t *testing.T) {
+	facts := []*db.Node{
+		makeTestNode(t, 1, db.KindFact, "confirmed", map[string]any{
+			"summary":    "Apache Struts 2.5.25 vulnerable to CVE-2024-5121 on https://app.example.test/struts",
+			"confidence": "observed",
+		}),
+	}
+	findings := []*db.Node{}
+	chains := perceiveUnlockedChains(facts, findings, nil, nil, chainHistory{})
+
+	found := false
+	for _, c := range chains {
+		if c.RuleID == "cve_nuclei_verification" && c.Host == "app.example.test" {
+			found = true
+			if !strings.Contains(c.NextAction, "CVE-2024-5121") {
+				t.Errorf("NextAction missing CVE ID: %s", c.NextAction)
+			}
+			if !strings.Contains(c.NextAction, "nuclei_exec") {
+				t.Errorf("NextAction missing nuclei_exec: %s", c.NextAction)
+			}
+			if len(c.EvidenceNodeIDs) != 1 || c.EvidenceNodeIDs[0] != 1 {
+				t.Errorf("wrong evidence node IDs: %v", c.EvidenceNodeIDs)
+			}
+			if c.Priority != 72 {
+				t.Errorf("wrong priority: %d", c.Priority)
+			}
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected cve_nuclei_verification chain for app.example.test, got %+v", chains)
+	}
+}
+
+func TestCVENucleiVerificationChainNegativeSuppressed(t *testing.T) {
+	facts := []*db.Node{
+		makeTestNode(t, 1, db.KindFact, "confirmed", map[string]any{
+			"summary":    "pgAdmin CVE-2023-5002 is wholly unexploitable",
+			"confidence": "observed",
+		}),
+	}
+	findings := []*db.Node{}
+	chains := perceiveUnlockedChains(facts, findings, nil, nil, chainHistory{})
+
+	for _, c := range chains {
+		if c.RuleID == "cve_nuclei_verification" {
+			t.Fatalf("negative sentence should not emit chain: %+v", c)
+		}
+	}
+}
+
+func TestCVENucleiVerificationChainSuppressedByOpenIntent(t *testing.T) {
+	facts := []*db.Node{
+		makeTestNode(t, 1, db.KindFact, "confirmed", map[string]any{
+			"summary":    "Target runs Apache Struts vulnerable to CVE-2024-5121 on https://app.example.test",
+			"confidence": "observed",
+		}),
+	}
+	openIntents := []*db.Node{
+		makeTestNode(t, 20, db.KindIntent, "open", map[string]any{
+			"summary": "Verify CVE-2024-5121 on https://app.example.test with nuclei_exec",
+		}),
+	}
+	chains := perceiveUnlockedChains(facts, nil, openIntents, nil, chainHistory{})
+
+	for _, c := range chains {
+		if c.RuleID == "cve_nuclei_verification" && c.Host == "app.example.test" {
+			t.Fatalf("chain should be suppressed by open intent: %+v", c)
+		}
+	}
+}
+
+func TestCVENucleiVerificationChainSuppressedByOpenIntentWithNucleiKeyword(t *testing.T) {
+	facts := []*db.Node{
+		makeTestNode(t, 1, db.KindFact, "confirmed", map[string]any{
+			"summary":    "CVE-2024-12345 found on https://target.example.test/app",
+			"confidence": "observed",
+		}),
+	}
+	openIntents := []*db.Node{
+		makeTestNode(t, 20, db.KindIntent, "open", map[string]any{
+			"summary": "Run nuclei scan on https://target.example.test",
+		}),
+	}
+	chains := perceiveUnlockedChains(facts, nil, openIntents, nil, chainHistory{})
+
+	for _, c := range chains {
+		if c.RuleID == "cve_nuclei_verification" && c.Host == "target.example.test" {
+			t.Fatalf("chain should be suppressed by open intent with nuclei keyword: %+v", c)
+		}
+	}
+}
+
+func TestCVENucleiVerificationChainHostExtractionViaAssetMetadata(t *testing.T) {
+	findings := []*db.Node{
+		makeTestNode(t, 10, db.KindFinding, "confirmed", map[string]any{
+			"vulnclass": "rce",
+			"summary":   "CVE-2024-9999 allows remote code execution",
+			"assets":    []any{map[string]any{"host": "asset.example.test"}},
+		}),
+	}
+	chains := perceiveUnlockedChains(nil, findings, nil, nil, chainHistory{})
+
+	found := false
+	for _, c := range chains {
+		if c.RuleID == "cve_nuclei_verification" && c.Host == "asset.example.test" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected cve_nuclei_verification chain with host from asset metadata, got %+v", chains)
+	}
+}
+
+func TestCVENucleiVerificationChainNoCVENoChain(t *testing.T) {
+	facts := []*db.Node{
+		makeTestNode(t, 1, db.KindFact, "confirmed", map[string]any{
+			"summary":    "Apache Struts 2.5.25 has a vulnerability on https://app.example.test/struts",
+			"confidence": "observed",
+		}),
+	}
+	findings := []*db.Node{}
+	chains := perceiveUnlockedChains(facts, findings, nil, nil, chainHistory{})
+
+	for _, c := range chains {
+		if c.RuleID == "cve_nuclei_verification" {
+			t.Fatalf("no CVE in summary should not emit chain: %+v", c)
+		}
+	}
+}
+
+func TestCVENucleiVerificationChainMultipleCVEsDedup(t *testing.T) {
+	facts := []*db.Node{
+		makeTestNode(t, 1, db.KindFact, "confirmed", map[string]any{
+			"summary":    "CVE-2024-1111 on https://dup.example.test/a",
+			"confidence": "observed",
+		}),
+		makeTestNode(t, 2, db.KindFact, "confirmed", map[string]any{
+			"summary":    "Also CVE-2024-1111 on https://dup.example.test/b",
+			"confidence": "observed",
+		}),
+		makeTestNode(t, 3, db.KindFact, "confirmed", map[string]any{
+			"summary":    "CVE-2024-2222 on https://dup.example.test/c",
+			"confidence": "observed",
+		}),
+	}
+	chains := perceiveUnlockedChains(facts, nil, nil, nil, chainHistory{})
+
+	count := 0
+	for _, c := range chains {
+		if c.RuleID == "cve_nuclei_verification" && c.Host == "dup.example.test" {
+			count++
+		}
+	}
+	if count != 2 {
+		t.Fatalf("expected 2 unique (host, CVE) chains, got %d: %+v", count, chains)
+	}
+}
+
+func TestCVENucleiVerificationChainRespectsCap(t *testing.T) {
+	facts := []*db.Node{}
+	for i := 0; i < 15; i++ {
+		facts = append(facts, makeTestNode(t, int64(i+1), db.KindFact, "confirmed", map[string]any{
+			"summary":    fmt.Sprintf("CVE-2024-%04d on https://cap.example.test/p%d", 1000+i, i),
+			"confidence": "observed",
+		}))
+	}
+	findings := []*db.Node{
+		makeTestNode(t, 100, db.KindFinding, "confirmed", map[string]any{
+			"vulnclass": "ssrf",
+			"summary":   "SSRF on https://cap.example.test/fetch",
+		}),
+	}
+	chains := perceiveUnlockedChains(facts, findings, nil, nil, chainHistory{})
+
+	if len(chains) > maxUnlockedChains {
+		t.Fatalf("maxUnlockedChains (%d) exceeded: %d", maxUnlockedChains, len(chains))
+	}
+	hasSSRF := false
+	for _, c := range chains {
+		if c.RuleID == "ssrf_to_internal_pivot" {
+			hasSSRF = true
+			break
+		}
+	}
+	if !hasSSRF {
+		t.Fatalf("higher-priority SSRF chain was crowded out by CVE chains: %+v", chains)
+	}
+}

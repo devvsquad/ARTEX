@@ -478,3 +478,55 @@ func TestCVESearchRechecksTargetPolicyBeforeReturningWarmCache(t *testing.T) {
 		t.Fatalf("upstream requests = %d, want only initial allowed fetch", requests.Load())
 	}
 }
+func TestCVESearchKEVEnrichment(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(searchFixture))
+	}))
+	defer server.Close()
+
+	client := newCVESearchClient(server.Client(), server.URL, 1<<20, time.Minute)
+	input := json.RawMessage(`{"keyword":"Apache Struts"}`)
+
+	t.Run("checker wired: KEV member flagged, others omitted", func(t *testing.T) {
+		kev := func(ctx context.Context, ids []string) map[string]bool {
+			return map[string]bool{"CVE-2025-12345": true}
+		}
+		tool := cveSearchToolVia(client, "", "", kev)
+		result, err := tool.Call(context.Background(), input, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := result.Flatten()
+		if strings.Count(text, `"kev":true`) != 1 {
+			t.Fatalf("want exactly one kev:true flag: %q", text)
+		}
+		// omitempty: non-member results carry no kev field at all.
+		if strings.Contains(text, `"kev":false`) {
+			t.Fatalf("non-members must not carry a kev field: %q", text)
+		}
+	})
+
+	t.Run("checker reports none: no kev flags", func(t *testing.T) {
+		kev := func(ctx context.Context, ids []string) map[string]bool { return map[string]bool{} }
+		tool := cveSearchToolVia(client, "", "", kev)
+		result, err := tool.Call(context.Background(), input, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(result.Flatten(), `"kev"`) {
+			t.Fatalf("no member, so no kev flag expected: %q", result.Flatten())
+		}
+	})
+
+	t.Run("checker error: fail-open, search still answers", func(t *testing.T) {
+		kev := func(ctx context.Context, ids []string) map[string]bool { return nil }
+		tool := cveSearchToolVia(client, "", "", kev)
+		result, err := tool.Call(context.Background(), input, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(result.Flatten(), "CVE-2025-12345") {
+			t.Fatalf("results lost when the checker fails: %q", result.Flatten())
+		}
+	})
+}

@@ -15,6 +15,11 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
+var cveIDRe = regexp.MustCompile(`CVE-[0-9]{4}-[0-9]{4,}`)
+
+// cveNegativeRe matches sentences that negate a CVE's exploitability.
+var cveNegativeRe = regexp.MustCompile(`(?i)\b(?:unexploitable|not\s+exploitable|wholly\s+unexploitable|ruled\s+out|false\s+positive|no\s+exploit|no\s+poc|no\s+proof\s+of\s+concept|not\s+vulnerable|cannot\s+be\s+exploited|impossible\s+to\s+exploit)\b`)
+
 const (
 	maxUnlockedChains = 10
 	// maxUnlockedChainPaths is the most of the window capability_path may take
@@ -805,6 +810,11 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		})
 	}
 
+	// Rule 9: CVE mention -> verify with nuclei_exec.
+	// Scan facts and findings for CVE IDs, extract host, filter negative sentences,
+	// and suppress if an open intent already covers that host+CVE.
+	chains = append(chains, cveNucleiVerificationChains(facts, findings, openIntents, openTexts)...)
+
 	// Tables: one lead per finding class without a rule above, then the pairs.
 	chains = append(chains, findingLeads(classed, projected, func(n classedNode) bool {
 		return hasRCEOnHost(n.host) || slices.ContainsFunc(n.power.verbs, func(verb string) bool { return granted(verb, n) }) ||
@@ -874,6 +884,147 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		}
 		chains = kept
 	}
+	return chains
+}
+
+// cveNucleiVerificationChains scans facts and findings for CVE IDs and emits
+// verification chains for nuclei_exec. It respects negative-sentence filtering
+// and open-intent suppression.
+func cveNucleiVerificationChains(facts, findings, openIntents []*db.Node, openTexts []string) []UnlockedChain {
+	var chains []UnlockedChain
+
+	// Collect all active nodes (facts + findings) that could mention a CVE.
+	type cveNode struct {
+		id      int64
+		host    string
+		cveID   string
+		summary string
+		kind    string // "fact" or "finding"
+	}
+
+	var cveNodes []cveNode
+
+	// Scan facts.
+	for _, f := range facts {
+		if isInactiveChainNode(f) {
+			continue
+		}
+		if _, ok := isCapabilityNode(f); ok {
+			continue
+		}
+		var p map[string]any
+		if json.Unmarshal(f.Payload, &p) != nil {
+			continue
+		}
+		if isNonObservationFact(f, p) {
+			continue
+		}
+		if outcome, _ := p["outcome"].(string); isNonPositiveFactOutcome(outcome) {
+			continue
+		}
+		if conf, _ := p["confidence"].(string); strings.EqualFold(strings.TrimSpace(conf), "inferred") {
+			continue
+		}
+		if isUntrustedFactProvenance(f, p) {
+			continue
+		}
+		summ, _ := p["summary"].(string)
+		if strings.TrimSpace(summ) == "" {
+			continue
+		}
+		// Find CVE IDs in the summary.
+		matches := cveIDRe.FindAllString(summ, -1)
+		if len(matches) == 0 {
+			continue
+		}
+		host := extractFactHost(p, summ)
+		// Negative-sentence guard: skip if the sentence says the CVE is not exploitable.
+		if isNegativeStatement(summ) || cveNegativeRe.MatchString(summ) {
+			continue
+		}
+		for _, cveID := range matches {
+			cveNodes = append(cveNodes, cveNode{
+				id:      f.ID,
+				host:    host,
+				cveID:   cveID,
+				summary: summ,
+				kind:    "fact",
+			})
+		}
+	}
+
+	// Scan findings.
+	for _, fd := range findings {
+		if isInactiveChainNode(fd) {
+			continue
+		}
+		var p map[string]any
+		if json.Unmarshal(fd.Payload, &p) != nil {
+			continue
+		}
+		if st, _ := p["status"].(string); st == "false_positive" || st == "duplicate" || st == "ignored" {
+			continue
+		}
+		summ, _ := p["summary"].(string)
+		if strings.TrimSpace(summ) == "" {
+			continue
+		}
+		matches := cveIDRe.FindAllString(summ, -1)
+		if len(matches) == 0 {
+			continue
+		}
+		host := extractFindingHost(p, summ)
+		if isNegativeStatement(summ) || cveNegativeRe.MatchString(summ) {
+			continue
+		}
+		for _, cveID := range matches {
+			cveNodes = append(cveNodes, cveNode{
+				id:      fd.ID,
+				host:    host,
+				cveID:   cveID,
+				summary: summ,
+				kind:    "finding",
+			})
+		}
+	}
+
+	// Open-intent suppression: an open/running intent whose summary contains
+	// the CVE id or "nuclei" plus the host already covers this lead.
+	isCVEOpen := func(host, cveID string) bool {
+		cveLower := strings.ToLower(cveID)
+		for _, txt := range openTexts {
+			if host != "" && !strings.Contains(txt, host) {
+				continue
+			}
+			if strings.Contains(txt, cveLower) || strings.Contains(txt, "nuclei") {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Emit one chain per unique (host, cveID) pair, using the first node as evidence.
+	seen := map[string]bool{} // host+"|"+cveID
+	for _, cn := range cveNodes {
+		key := cn.host + "|" + cn.cveID
+		if seen[key] {
+			continue
+		}
+		if isCVEOpen(cn.host, cn.cveID) {
+			continue
+		}
+		seen[key] = true
+		chains = append(chains, UnlockedChain{
+			ID:              fmt.Sprintf("cve_nuclei_verification#%s@%s", cn.cveID, chainHostLabel(cn.host)),
+			RuleID:          "cve_nuclei_verification",
+			Priority:        72,
+			Host:            cn.host,
+			Preconditions:   []string{fmt.Sprintf("cve_mentioned(%s, %s)", cn.cveID, chainHostLabel(cn.host))},
+			NextAction:      fmt.Sprintf("Verify %s on %s with nuclei_exec (cve_id=%s), then record the outcome as a fact (matched: include matched_at and extracted evidence; no template match: record negative with the template search you used). If nuclei has no template for this CVE, fall back to manual verification of the CVE's published PoC path.", cn.cveID, chainHostLabel(cn.host), cn.cveID),
+			EvidenceNodeIDs: []int64{cn.id},
+		})
+	}
+
 	return chains
 }
 

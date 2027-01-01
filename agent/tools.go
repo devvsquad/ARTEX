@@ -165,6 +165,9 @@ type ToolSet struct {
 	// exists in the live capture store and is owned by taskID (rejecting
 	// unowned and cross-task exchanges).
 	taskTrafficChecker func(ctx context.Context, taskID int64, trafficID string) (bool, error)
+	// kevChecker, if set, enriches CVE search results with "in-KEV" flags.
+	// Nil = enrichment disabled. Set once at construction; concurrent reads safe.
+	kevChecker KEVChecker
 	as                 *db.AssetStore   // asset store (optional; nil = asset tools not available)
 	cs                 *db.CompanyStore // company store (optional)
 	ts                 *db.ExplorationStore

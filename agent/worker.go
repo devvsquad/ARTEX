@@ -85,6 +85,7 @@ type Worker struct {
 	workDir      string
 	proxyAddr    string
 	proxyCACert  string            // recording proxy's CA cert path (for WebFetch HTTPS verify)
+	kevChecker   KEVChecker        // cve_search KEV enrichment (nil = flags off)
 	gateTraffic  GateTrafficLookup // optional traffic lookup for constant-gate detector
 	wireRecorder WireRecorder      // raw HTTP exchange recorder (nil = unavailable)
 	wireRuntime  WireRuntime       // live recorder/proxy resolver for wire tools (overrides static)
@@ -248,6 +249,10 @@ func (w *Worker) compactionWindow() int {
 // traffic through, plus the CA cert path WebFetch trusts to verify HTTPS through
 // that MITM proxy. Empty addr disables the hint.
 func (w *Worker) SetProxy(addr, caCert string) { w.proxyAddr, w.proxyCACert = addr, caCert }
+
+// SetKEVChecker wires the CISA KEV membership lookup used to flag cve_search
+// results as exploited-in-the-wild. nil = no flags. Set once before runs.
+func (w *Worker) SetKEVChecker(fn KEVChecker) { w.kevChecker = fn }
 
 // Deprecated: shared proxy captures cannot establish the source of a task fact.
 func (w *Worker) SetFactTraffic(FactTrafficLookup) {}
@@ -787,6 +792,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tsx.SetTriageClient(w.triage)
 	tsx.SetTaskID(taskID)
 	tsx.SetProxy(w.proxyAddr, w.proxyCACert)
+	tsx.SetKEVChecker(w.kevChecker)
 	tsx.SetStatefulGuard(intercept.StatefulGuardFromContext(ctx))
 	coverageEnabled := coverageOn(as, taskID)
 	tsx.SetCoverageEnabled(coverageEnabled)

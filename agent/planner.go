@@ -42,6 +42,7 @@ type Planner struct {
 	killWork          func(intentID int64) error             // engine callback to terminate a running work (nil = off)
 	steerWork         func(intentID int64, msg string) error // engine callback to steer a running work mid-run (nil = off)
 	proxyAddr         string                                 // recording proxy for WebFetch (empty = direct)
+	kevChecker        KEVChecker                             // cve_search KEV enrichment (nil = flags off)
 	proxyCACert       string                                 // recording proxy's CA cert path (HTTPS verify)
 	webSearch         WebSearchOpts                          // web_search tool backend selection (off by default)
 	workDir           string                                 // shared work dir (surfaced in prompt as artifact-output target)
@@ -150,6 +151,10 @@ func (p *Planner) compactionWindow() int {
 // SetProxy points the planner's WebFetch at the recording proxy plus the CA cert
 // it trusts to verify HTTPS through it (empty addr = direct).
 func (p *Planner) SetProxy(addr, caCert string) { p.proxyAddr, p.proxyCACert = addr, caCert }
+
+// SetKEVChecker wires the CISA KEV membership lookup used to flag cve_search
+// results as exploited-in-the-wild. nil = no flags. Set once before runs.
+func (p *Planner) SetKEVChecker(fn KEVChecker) { p.kevChecker = fn }
 
 // Deprecated: shared proxy captures cannot establish the source of a task fact.
 func (p *Planner) SetFactTraffic(FactTrafficLookup) {}
@@ -850,6 +855,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	}
 	tsx.SetTaskID(taskID)
 	tsx.SetProxy(p.proxyAddr, p.proxyCACert)
+	tsx.SetKEVChecker(p.kevChecker)
 	tsx.SetStatefulGuard(intercept.StatefulGuardFromContext(ctx))
 	tsx.SetCoverageEnabled(coverageOn(as, taskID))
 	tsx.killWork = p.killWork   // enable kill_work tool (nil = unavailable)

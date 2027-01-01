@@ -262,6 +262,28 @@ const verifySQLiNote = "confirmed: a quote breaks the statement with a database 
 	"likely: the target evaluated a balanced expression to the original value and failed on the unbalanced one, twice, without showing a database error. " +
 	"filtered: a filter answered the quote, nothing is known about the parameter. not_detected does not rule out a blind injection: try verify_timing or a true and a false condition with batch_probe. "
 
+// runVerifySQLi executes the SQL injection verification logic.
+// It is extracted so parallel_probe can call it directly.
+func runVerifySQLi(ctx context.Context, in probeRequest) (any, error) {
+	p, err := newProber(ctx, verifySQLiTool, in)
+	if err != nil {
+		return nil, err
+	}
+	place, value, err := traffic.FindProbeValue(p.x, in.In, in.Param)
+	if err != nil {
+		return nil, err
+	}
+	v := &sqliCheck{
+		prober:   p,
+		original: value,
+		redact:   traffic.IsSensitiveProbeParam(place, in.Param, value),
+		out:      probeVerdict{Param: in.Param, In: place},
+	}
+	v.out.Verdict, v.out.Technique, v.out.Reason = v.decide()
+	v.out.RequestsSent, v.out.Stopped = p.sender.sent, p.sender.stopped
+	return v.out, nil
+}
+
 func (t *ToolSet) verifySQLiTool() actool.CoreTool {
 	return probeTool(verifySQLiTool,
 		"Decide whether one parameter is open to SQL injection, in code. Sends the request as it is, with an unbalanced quote and with a balanced one, then the same with arithmetic for a number and with a double quote, "+
@@ -269,23 +291,7 @@ func (t *ToolSet) verifySQLiTool() actool.CoreTool {
 			"A block page is reported as filtered, never as an injection.",
 		probeSchema(nil, "param"), verifySQLiNote,
 		func(ctx context.Context, in probeRequest) (any, error) {
-			p, err := newProber(ctx, verifySQLiTool, in)
-			if err != nil {
-				return nil, err
-			}
-			place, value, err := traffic.FindProbeValue(p.x, in.In, in.Param)
-			if err != nil {
-				return nil, err
-			}
-			v := &sqliCheck{
-				prober:   p,
-				original: value,
-				redact:   traffic.IsSensitiveProbeParam(place, in.Param, value),
-				out:      probeVerdict{Param: in.Param, In: place},
-			}
-			v.out.Verdict, v.out.Technique, v.out.Reason = v.decide()
-			v.out.RequestsSent, v.out.Stopped = p.sender.sent, p.sender.stopped
-			return v.out, nil
+			return runVerifySQLi(ctx, in)
 		})
 }
 
@@ -467,6 +473,78 @@ type verifyTimingInput struct {
 	DelayS  int    `json:"delay_s"`
 }
 
+// runVerifyTiming executes the timing verification logic.
+// It is extracted so parallel_probe can call it directly.
+func runVerifyTiming(ctx context.Context, in verifyTimingInput) (any, error) {
+	if !strings.Contains(in.Payload, "{delay}") && !strings.Contains(in.Payload, "{delay_ms}") {
+		return nil, errors.New("payload needs {delay} or {delay_ms} where the delay goes")
+	}
+	if in.DelayS == 0 {
+		in.DelayS = timingDefaultDelay
+	}
+	if in.DelayS < 1 || in.DelayS > timingMaxDelay {
+		return nil, fmt.Errorf("delay_s has to be 1 to %d", timingMaxDelay)
+	}
+	p, err := newProber(ctx, verifyTimingTool, in.probeRequest)
+	if err != nil {
+		return nil, err
+	}
+	p.timeoutMS = timingTimeoutMS
+	place := in.In
+	if found, _, err := traffic.FindProbeValue(p.x, in.In, in.Param); err == nil {
+		place = found
+	} else if in.In == "" || in.In == traffic.ProbeInPath {
+		return nil, err
+	}
+	renderDelay := func(delayMS int64) string {
+		return strings.NewReplacer("{delay_ms}", strconv.FormatInt(delayMS, 10), "{delay}", strconv.FormatInt(delayMS/1000, 10)).Replace(in.Payload)
+	}
+	for _, delayMS := range []int64{0, int64(in.DelayS) * 1000, int64(in.DelayS) * 2000} {
+		mutated, err := traffic.WithProbeValue(p.x, place, in.Param, renderDelay(delayMS))
+		if err != nil {
+			return nil, err
+		}
+		if _, err := probeSafetyCheck(mutated, p.allowMutations); err != nil {
+			return nil, err
+		}
+	}
+	var (
+		haveControl bool
+		controlAns  traffic.AccessAnswer
+		filtered    bool
+	)
+	out := probeVerdict{Param: in.Param, In: place}
+	res := verifyTiming(int64(in.DelayS)*1000, func(step string, delayMS int64) (int64, string) {
+		value := renderDelay(delayMS)
+		a, s, err := p.send(step, place, in.Param, value)
+		if err != nil {
+			return 0, err.Error()
+		}
+		out.Steps = append(out.Steps, s)
+		if s.Error != "" {
+			return s.MS, s.Error
+		}
+		if !a.Whole {
+			return 0, "the answer was cut short"
+		}
+		if p.x.Answer.Status > 0 && traffic.ProbeBlocked(p.x.Answer, a) ||
+			delayMS > 0 && haveControl && traffic.ProbeBlocked(controlAns, a) {
+			filtered = true
+			return 0, "a filter answered the delayed value"
+		}
+		if delayMS == 0 && !haveControl {
+			controlAns, haveControl = a, true
+		}
+		return s.MS, ""
+	})
+	out.Verdict, out.Reason, out.DetectableDelayMS = res.verdict, res.reason, res.detectable
+	if filtered {
+		out.Verdict, out.Reason = "filtered", "a filter answered the delayed value"
+	}
+	out.RequestsSent, out.Stopped = p.sender.sent, p.sender.stopped
+	return out, nil
+}
+
 func (t *ToolSet) verifyTimingTool() actool.CoreTool {
 	return probeTool(verifyTimingTool,
 		"Decide whether a delay payload runs on the target (blind SQL, command, code or template injection), in code. payload is the whole value of the parameter with {delay} (seconds) or {delay_ms} in it, "+
@@ -477,73 +555,7 @@ func (t *ToolSet) verifyTimingTool() actool.CoreTool {
 			"delay_s": map[string]any{"type": "integer", "minimum": 1, "maximum": timingMaxDelay, "description": "default 2; the second round uses twice this"},
 		}, "param", "payload"), verifyTimingNote,
 		func(ctx context.Context, in verifyTimingInput) (any, error) {
-			if !strings.Contains(in.Payload, "{delay}") && !strings.Contains(in.Payload, "{delay_ms}") {
-				return nil, errors.New("payload needs {delay} or {delay_ms} where the delay goes")
-			}
-			if in.DelayS == 0 {
-				in.DelayS = timingDefaultDelay
-			}
-			if in.DelayS < 1 || in.DelayS > timingMaxDelay {
-				return nil, fmt.Errorf("delay_s has to be 1 to %d", timingMaxDelay)
-			}
-			p, err := newProber(ctx, verifyTimingTool, in.probeRequest)
-			if err != nil {
-				return nil, err
-			}
-			p.timeoutMS = timingTimeoutMS
-			place := in.In
-			if found, _, err := traffic.FindProbeValue(p.x, in.In, in.Param); err == nil {
-				place = found
-			} else if in.In == "" || in.In == traffic.ProbeInPath {
-				return nil, err
-			}
-			renderDelay := func(delayMS int64) string {
-				return strings.NewReplacer("{delay_ms}", strconv.FormatInt(delayMS, 10), "{delay}", strconv.FormatInt(delayMS/1000, 10)).Replace(in.Payload)
-			}
-			for _, delayMS := range []int64{0, int64(in.DelayS) * 1000, int64(in.DelayS) * 2000} {
-				mutated, err := traffic.WithProbeValue(p.x, place, in.Param, renderDelay(delayMS))
-				if err != nil {
-					return nil, err
-				}
-				if _, err := probeSafetyCheck(mutated, p.allowMutations); err != nil {
-					return nil, err
-				}
-			}
-			var (
-				haveControl bool
-				controlAns  traffic.AccessAnswer
-				filtered    bool
-			)
-			out := probeVerdict{Param: in.Param, In: place}
-			res := verifyTiming(int64(in.DelayS)*1000, func(step string, delayMS int64) (int64, string) {
-				value := renderDelay(delayMS)
-				a, s, err := p.send(step, place, in.Param, value)
-				if err != nil {
-					return 0, err.Error()
-				}
-				out.Steps = append(out.Steps, s)
-				if s.Error != "" {
-					return s.MS, s.Error
-				}
-				if !a.Whole {
-					return 0, "the answer was cut short"
-				}
-				if p.x.Answer.Status > 0 && traffic.ProbeBlocked(p.x.Answer, a) ||
-					delayMS > 0 && haveControl && traffic.ProbeBlocked(controlAns, a) {
-					filtered = true
-					return 0, "a filter answered the delayed value"
-				}
-				if delayMS == 0 && !haveControl {
-					controlAns, haveControl = a, true
-				}
-				return s.MS, ""
-			})
-			out.Verdict, out.Reason, out.DetectableDelayMS = res.verdict, res.reason, res.detectable
-			if filtered {
-				out.Verdict, out.Reason = "filtered", "a filter answered the delayed value"
-			}
-			out.RequestsSent, out.Stopped = p.sender.sent, p.sender.stopped
-			return out, nil
+			return runVerifyTiming(ctx, in)
 		})
 }
 

@@ -157,6 +157,7 @@ type cveSearchResultItem struct {
 	Severity    string   `json:"severity"`
 	Published   string   `json:"published"`
 	References  []string `json:"references"`
+	KEV         bool     `json:"kev,omitempty"`
 }
 
 type cveSearchOutput struct {
@@ -468,15 +469,15 @@ func parseNVDResponse(body []byte, maxResults int) (cveSearchOutput, error) {
 }
 
 func (t *ToolSet) cveSearch() actool.CoreTool {
-	return cveSearchToolVia(defaultCVESearchClient(), t.proxyAddr, t.proxyCACert)
+	return cveSearchToolVia(defaultCVESearchClient(), t.proxyAddr, t.proxyCACert, t.kevChecker)
 }
 
 func cveSearchTool(client *cveSearchClient) actool.CoreTool {
-	return cveSearchToolVia(client, "", "")
+	return cveSearchToolVia(client, "", "", nil)
 }
 
-func cveSearchToolVia(client *cveSearchClient, proxy, caCert string) actool.CoreTool {
-	return readTool("cve_search", "Search NVD API 2.0 by keyword or CPE for CVE reconnaissance. Returns a capped list of matching CVEs with CVSS scores, descriptions, and references. Rate-limited without an API key (5 requests per 30 seconds) — prefer one focused query over many. Results are reference material, not proof a target is affected; pair with cve_lookup for the full record of a specific CVE. Does not send target hosts, URLs, IP addresses, or asset data to NVD (only the search terms).", obj(map[string]any{
+func cveSearchToolVia(client *cveSearchClient, proxy, caCert string, kevChecker KEVChecker) actool.CoreTool {
+	return readTool("cve_search", "Search NVD API 2.0 by keyword or CPE for CVE reconnaissance. Returns a capped list of matching CVEs with CVSS scores, descriptions, references, and KEV (exploited-in-the-wild) flags. Rate-limited without an API key (5 requests per 30 seconds) — prefer one focused query over many. Results are reference material, not proof a target is affected; pair with cve_lookup for the full record of a specific CVE. Does not send target hosts, URLs, IP addresses, or asset data to NVD (only the search terms).", obj(map[string]any{
 		"keyword":  str("free-text search, e.g. \"Apache Struts 2.5\""),
 		"cpe":      str("CPE match string, e.g. \"cpe:2.3:a:apache:struts:2.5:*\""),
 		"severity": str("one of CRITICAL, HIGH, MEDIUM, LOW"),
@@ -498,9 +499,45 @@ func cveSearchToolVia(client *cveSearchClient, proxy, caCert string) actool.Core
 		if err != nil {
 			return framedCVESearchError(err), nil
 		}
+		// Enrich with KEV flags if checker is available
+		if kevChecker != nil {
+			record = enrichCVESearchWithKEV(ctx, record, kevChecker)
+		}
 		env := newDataEnvelope()
 		return cveSearchResult(env, record), nil
 	})
+}
+
+// enrichCVESearchWithKEV parses the search result JSON, adds KEV flags, and re-marshals.
+// If parsing fails, returns the original record unchanged (fail-open).
+func enrichCVESearchWithKEV(ctx context.Context, record string, kevChecker KEVChecker) string {
+	var output cveSearchOutput
+	if err := json.Unmarshal([]byte(record), &output); err != nil {
+		return record
+	}
+	if len(output.Results) == 0 {
+		return record
+	}
+	cveIDs := make([]string, len(output.Results))
+	for i, r := range output.Results {
+		cveIDs[i] = r.CVEID
+	}
+	kevMap := kevChecker(ctx, cveIDs)
+	changed := false
+	for i := range output.Results {
+		if kevMap[output.Results[i].CVEID] {
+			output.Results[i].KEV = true
+			changed = true
+		}
+	}
+	if !changed {
+		return record
+	}
+	enriched, err := json.Marshal(output)
+	if err != nil {
+		return record
+	}
+	return string(enriched)
 }
 
 func cveSearchResult(env dataEnvelope, record string) actool.Result {
