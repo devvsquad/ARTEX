@@ -40,6 +40,9 @@ var noTargetTools = strSet(
 	"cve_lookup",
 	// CVE search: the input is search terms (keyword/CPE/severity), never a target
 	"cve_search",
+	// Decepticon-ported offline tools: the input is tokens/cookies/URLs to
+	// ANALYZE, never a connection; metadata_endpoints takes a provider name.
+	"jwt_toolkit", "cookie_analyze", "oauth_analyze", "metadata_endpoints",
 	// cross-task orchestration, findings and retests (server)
 	"list_tasks", "list_llm_profiles", "spawn_task", "pause_task", "get_task_graph",
 	"list_task_findings", "add_task_hint", "get_task_worker_trace",

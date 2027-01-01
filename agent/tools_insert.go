@@ -922,6 +922,14 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// Both refuse with guidance when the sandbox or the binary is missing.
 		t.sqlmapExec(),
 		t.nucleiExec(),
+		// Decepticon-ported web exploitation suite (Apache-2.0, see the file
+		// headers): JWT attacks, GraphQL recon, OAuth flow audit, cookie
+		// analysis, and the SSRF→cloud-metadata catalogue.
+		t.jwtToolkit(),
+		t.graphqlProbe(),
+		t.oauthAnalyze(),
+		t.cookieAnalyze(),
+		t.metadataEndpointsTool(),
 		// The following tools are still [not given] to workers, reserved for
 		// planner/main (reading context, cross-work retrospection are planning duties; a
 		// worker only executes and writes back its single intent):

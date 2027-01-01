@@ -620,7 +620,7 @@ func domainRegistryFromTools(tools []actool.CoreTool) map[string]actool.CoreTool
 		// the lifetime of one task; the registry copy would also bring them back
 		// to a worker that dropped them.
 		switch t.Name() {
-		case "cve_lookup", "cve_search", "py_exec", "sqlmap_exec", "nuclei_exec":
+		case "cve_lookup", "cve_search", "py_exec", "sqlmap_exec", "nuclei_exec", "graphql_probe":
 			continue
 		}
 		reg[t.Name()] = t

@@ -43,6 +43,8 @@ var toolRAGCore = map[string]bool{
 	// Sandbox exploitation executors: hiding them would bury the fastest path
 	// from a confirmed CVE/injection to exploitation.
 	"sqlmap_exec": true, "nuclei_exec": true,
+	// graphql_probe is the network-active entry of the web exploitation suite.
+	"graphql_probe": true,
 }
 
 // OperatorTool marks a custom tool of the operator, which the projection never

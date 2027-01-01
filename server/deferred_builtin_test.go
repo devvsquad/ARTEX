@@ -23,9 +23,10 @@ import (
 // ghidra_* tool.
 func specialisedTools() []string {
 	names := []string{
-		"cve_lookup", "cve_search", "diff_identity",
+		"cve_lookup", "cve_search", "cookie_analyze", "diff_identity", "jwt_toolkit",
 		"ingest_android_surface", "ingest_bbot", "ingest_scan_output", "ingest_source_surface",
-		"knowledge_lookup", "traffic_ai_surface", "traffic_blind_diff", "traffic_object_flow",
+		"knowledge_lookup", "metadata_endpoints", "oauth_analyze",
+		"traffic_ai_surface", "traffic_blind_diff", "traffic_object_flow",
 	}
 	for _, tool := range agent.NewToolSet(nil, "").WorkerTools() {
 		if strings.HasPrefix(tool.Name(), "ghidra_") {

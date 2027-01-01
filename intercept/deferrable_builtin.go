@@ -9,6 +9,9 @@ var deferrableBuiltins = strSet(
 	"ingest_bbot", "ingest_scan_output", "ingest_android_surface", "ingest_source_surface",
 	"traffic_object_flow", "traffic_blind_diff", "traffic_ai_surface", "diff_identity",
 	"cve_lookup", "cve_search", "knowledge_lookup",
+	// Decepticon-ported offline reference tools: token/cookie/flow analysis
+	// and the metadata catalogue name no target and run no network.
+	"jwt_toolkit", "cookie_analyze", "oauth_analyze", "metadata_endpoints",
 )
 
 // DeferrableBuiltin reports whether name is a built-in tool that the worker can
