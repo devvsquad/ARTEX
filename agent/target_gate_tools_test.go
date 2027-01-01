@@ -35,7 +35,8 @@ func TestDomainToolsDeclareNoTarget(t *testing.T) {
 		// Sandbox execution tools name their target in the input, so the gate
 		// must read it (they are not in noTargetTools): assert the opposite of
 		// the record tools above.
-		if seed.Key == sqlmapExecToolName || seed.Key == "nuclei_exec" || seed.Key == "graphql_probe" {
+		if seed.Key == sqlmapExecToolName || seed.Key == "nuclei_exec" || seed.Key == "graphql_probe" ||
+			seed.Key == "adcs_enum" || seed.Key == "kerberos_roast" || seed.Key == "bloodhound_collect" {
 			if targets := intercept.ExtractTargets(seed.Key, []byte(`{"url":"https://app.example.com/login"}`)); len(targets) == 0 {
 				t.Errorf("%s: the gate reads no target from its url input", seed.Key)
 			}

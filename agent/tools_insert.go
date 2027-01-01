@@ -930,6 +930,12 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.oauthAnalyze(),
 		t.cookieAnalyze(),
 		t.metadataEndpointsTool(),
+		// Active Directory read-only collection wrappers (ad_tools.go): the CLIs
+		// live in the worker-kali image; the tools bound argv, gate the DC and
+		// capture structured evidence. Mutating AD techniques stay manual.
+		t.adcsEnum(),
+		t.kerberosRoast(),
+		t.bloodhoundCollect(),
 		// The following tools are still [not given] to workers, reserved for
 		// planner/main (reading context, cross-work retrospection are planning duties; a
 		// worker only executes and writes back its single intent):
