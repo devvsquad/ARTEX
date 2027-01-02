@@ -36,7 +36,8 @@ func TestDomainToolsDeclareNoTarget(t *testing.T) {
 		// must read it (they are not in noTargetTools): assert the opposite of
 		// the record tools above.
 		if seed.Key == sqlmapExecToolName || seed.Key == "nuclei_exec" || seed.Key == "graphql_probe" ||
-			seed.Key == "adcs_enum" || seed.Key == "kerberos_roast" || seed.Key == "bloodhound_collect" {
+			seed.Key == "adcs_enum" || seed.Key == "kerberos_roast" || seed.Key == "bloodhound_collect" ||
+			seed.Key == "read_oracle" || seed.Key == "llm_probe" {
 			if targets := intercept.ExtractTargets(seed.Key, []byte(`{"url":"https://app.example.com/login"}`)); len(targets) == 0 {
 				t.Errorf("%s: the gate reads no target from its url input", seed.Key)
 			}

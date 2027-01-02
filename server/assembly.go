@@ -341,9 +341,24 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			}
 		}
 		var skillNames []string
+		var skillRows []agent.RelevantSkill
 		if reg != nil {
 			for _, s := range reg.List() {
 				skillNames = append(skillNames, s.Name)
+				skillRows = append(skillRows, agent.RelevantSkill{Name: s.Name, Description: s.Description})
+			}
+		}
+		// Task-relevant surfacing: score every shipped skill against the task's
+		// own words (goal + description) so the worker prompt leads with the
+		// skills that apply to THIS target. A names-only index over 300 skills
+		// is unread noise — the documented zero-Skill-calls failure mode.
+		var relevant []agent.RelevantSkill
+		if ri := agent.RunInfoFrom(ctx); ri.TaskID > 0 && pg != nil {
+			if tk, err := pg.GetTask(ri.TaskID); err == nil && tk != nil {
+				taskText := strings.TrimSpace(tk.Description + "\n" + tk.Goal)
+				if taskText != "" {
+					relevant = agent.ScoreSkillsAgainstTask(skillRows, taskText)
+				}
 			}
 		}
 		slices.Sort(allNames)
@@ -354,7 +369,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			GlobalNames:              globalNames,
 			Unlock:                   unlock,
 			UnlockSkill:              unlockSkill,
-			SkillIndex:               agent.SkillIndexBlock(skillNames),
+			SkillIndex:               agent.SkillIndexBlockWithRelevant(skillNames, relevant),
 		}
 		return extra, def, cleanup
 	})
@@ -621,7 +636,7 @@ func domainRegistryFromTools(tools []actool.CoreTool) map[string]actool.CoreTool
 		// to a worker that dropped them.
 		switch t.Name() {
 		case "cve_lookup", "cve_search", "py_exec", "sqlmap_exec", "nuclei_exec", "graphql_probe",
-			"adcs_enum", "kerberos_roast", "bloodhound_collect":
+			"adcs_enum", "kerberos_roast", "bloodhound_collect", "read_oracle", "llm_probe":
 			continue
 		}
 		reg[t.Name()] = t

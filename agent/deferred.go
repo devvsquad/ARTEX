@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
@@ -37,6 +38,74 @@ func deferredSystem(sysText string, def DeferredInfo) (system []string, boundary
 // its own instructions out of the prompt.
 const skillIndexMax = 1200
 
+// relevantSkillMax bounds how many task-relevant skills get surfaced with their
+// descriptions. With 300+ shipped skills a names-only index cannot tell the
+// model WHEN to load which skill — the documented failure mode (485 trace
+// records, zero Skill calls) — so the index leads with the skills that match
+// the task's own words.
+const relevantSkillMax = 8
+
+// RelevantSkill is one skill surfaced as task-relevant: name plus the
+// description that tells the model when to load it.
+type RelevantSkill struct {
+	Name        string
+	Description string
+}
+
+// ScoreSkillsAgainstTask ranks skills by keyword overlap between the task text
+// (goal + description) and each skill's name + description. Tokens shorter than
+// four letters are ignored; skills with no overlap score zero and are dropped.
+// Pure function — no I/O, deterministic, unit-testable.
+func ScoreSkillsAgainstTask(skills []RelevantSkill, taskText string) []RelevantSkill {
+	taskTokens := map[string]bool{}
+	for _, tok := range tokenizeSkillText(taskText) {
+		taskTokens[tok] = true
+	}
+	if len(taskTokens) == 0 {
+		return nil
+	}
+	type scored struct {
+		skill RelevantSkill
+		score int
+	}
+	var scoredSkills []scored
+	for _, s := range skills {
+		text := s.Name + " " + s.Description
+		score := 0
+		seen := map[string]bool{}
+		for _, tok := range tokenizeSkillText(text) {
+			if len(tok) >= 4 && taskTokens[tok] && !seen[tok] {
+				score++
+				seen[tok] = true
+			}
+		}
+		if score > 0 {
+			scoredSkills = append(scoredSkills, scored{s, score})
+		}
+	}
+	sort.Slice(scoredSkills, func(i, j int) bool {
+		if scoredSkills[i].score != scoredSkills[j].score {
+			return scoredSkills[i].score > scoredSkills[j].score
+		}
+		return scoredSkills[i].skill.Name < scoredSkills[j].skill.Name
+	})
+	out := make([]RelevantSkill, 0, relevantSkillMax)
+	for i, s := range scoredSkills {
+		if i >= relevantSkillMax {
+			break
+		}
+		out = append(out, s.skill)
+	}
+	return out
+}
+
+// tokenizeSkillText lowercases and splits on non-alphanumerics.
+func tokenizeSkillText(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+}
+
 // SkillIndexBlock renders the agent's skills as a system-prompt block.
 //
 // The Skill tool's own description already carries the listing, but a description is
@@ -46,12 +115,32 @@ const skillIndexMax = 1200
 // looks at. Names-only keeps it to a few hundred bytes instead of duplicating the
 // descriptions. Returns "" for an agent without skills, so its prompt is unchanged.
 func SkillIndexBlock(names []string) string {
+	return SkillIndexBlockWithRelevant(names, nil)
+}
+
+// SkillIndexBlockWithRelevant leads the index with the task-relevant skills
+// (name + description, so the model knows WHEN to load each) before the
+// names-only list of everything else. With 300+ shipped skills the bare name
+// list cannot tell the model what a skill is for; the relevant block is what
+// makes the arsenal visible.
+func SkillIndexBlockWithRelevant(names []string, relevant []RelevantSkill) string {
 	if len(names) == 0 {
 		return ""
 	}
+	var b strings.Builder
+	if len(relevant) > 0 {
+		b.WriteString("**Skills for this task** (load with the Skill tool BEFORE probing):\n")
+		for _, r := range relevant {
+			desc := r.Description
+			if len(desc) > 160 {
+				desc = desc[:157] + "..."
+			}
+			b.WriteString("- " + r.Name + ": " + desc + "\n")
+		}
+		b.WriteString("\nOther installed skills: ")
+	}
 	sorted := append([]string(nil), names...)
 	sort.Strings(sorted)
-	var b strings.Builder
 	shown := 0
 	for _, n := range sorted {
 		sep := 0

@@ -45,6 +45,9 @@ var toolRAGCore = map[string]bool{
 	"sqlmap_exec": true, "nuclei_exec": true,
 	// graphql_probe is the network-active entry of the web exploitation suite.
 	"graphql_probe": true,
+	// Systematic enumerators: read_oracle walks file-read primitives; llm_probe
+	// maps LLM chatbot layers.
+	"read_oracle": true, "llm_probe": true,
 }
 
 // OperatorTool marks a custom tool of the operator, which the projection never

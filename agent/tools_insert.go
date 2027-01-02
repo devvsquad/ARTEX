@@ -930,6 +930,11 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.oauthAnalyze(),
 		t.cookieAnalyze(),
 		t.metadataEndpointsTool(),
+		// Enumeration tools: read_oracle walks a file-read primitive
+		// systematically (primitive-enumeration skill in code form); llm_probe
+		// maps an LLM chatbot's layers (llm-sql-bot skill in code form).
+		t.readOracle(),
+		t.llmProbe(),
 		// Active Directory read-only collection wrappers (ad_tools.go): the CLIs
 		// live in the worker-kali image; the tools bound argv, gate the DC and
 		// capture structured evidence. Mutating AD techniques stay manual.
