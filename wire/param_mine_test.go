@@ -307,6 +307,10 @@ func TestMineIgnoresWhatChangesByItself(t *testing.T) {
 			base := time.Date(2026, time.December, 31, 21, 0, 0, 0, time.UTC)
 			fmt.Fprintf(w, "<p>%s</p>", base.Add(time.Duration(n)*time.Hour).Format(time.RFC1123))
 		},
+		"rfc822 date crossing midnight and year": func(w http.ResponseWriter, r *http.Request, n int64) {
+			base := time.Date(2026, time.December, 31, 21, 0, 0, 0, time.UTC)
+			fmt.Fprintf(w, "<p>%s</p>", base.Add(time.Duration(n)*time.Hour).Format(time.RFC822))
+		},
 		"a counter": func(w http.ResponseWriter, r *http.Request, n int64) { fmt.Fprintf(w, "<p>%d visitors</p>", 40+n) },
 		"a counter that starts late": func(w http.ResponseWriter, r *http.Request, n int64) {
 			fmt.Fprintf(w, "<p>%d visitors</p>", max(5, n))
@@ -356,9 +360,24 @@ func TestMineIgnoresWhatChangesByItself(t *testing.T) {
 				if len(out.Unconfirmed) > 0 && !strings.Contains(name, "late") && !strings.Contains(name, "on the way") {
 					t.Fatalf("undecided: %+v", out)
 				}
+				if strings.HasPrefix(name, "rfc") && (out.UnknownChanges || len(out.NotTested) > 0) {
+					t.Fatalf("date rollover exhausted budget: unknown=%v not_tested=%v", out.UnknownChanges, out.NotTested)
+				}
 			}
 		})
 	}
+}
+
+func TestMineDetectsWordAfterZonelessHTTPDate(t *testing.T) {
+	m := newMineRun(t, "query", func(w http.ResponseWriter, r *http.Request, get func(string) string) {
+		state := "off"
+		if get("debug") != "" {
+			state = "on"
+		}
+		fmt.Fprintf(w, "<p>Thu, 31 Dec 2026 21:00:00 %s</p>", state)
+	})
+	out, err := m.mine()
+	m.want(out, err, "debug")
 }
 
 // A page that changes by itself does not hide a parameter.
