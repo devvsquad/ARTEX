@@ -33,4 +33,13 @@ func TestEvaluatePoCVerdictTruncatedMissingMarkerIsInconclusive(t *testing.T) {
 	if verdict, _ := EvaluatePoCVerdict(bundle, []StepEvalResult{resFull}); verdict != PoCVerdictNotReproduced {
 		t.Fatalf("untruncated missing marker verdict = %q, want %q", verdict, PoCVerdictNotReproduced)
 	}
+
+	resStatusMismatch := EvaluatePoCStep(step, ObservedHTTPResponse{
+		StatusCode:    403,
+		Body:          []byte("prefix"),
+		BodyTruncated: true,
+	})
+	if verdict, _ := EvaluatePoCVerdict(bundle, []StepEvalResult{resStatusMismatch}); verdict != PoCVerdictNotReproduced {
+		t.Fatalf("truncated status mismatch verdict = %q, want %q", verdict, PoCVerdictNotReproduced)
+	}
 }
