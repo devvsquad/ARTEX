@@ -21,8 +21,10 @@ For context telemetry details, see [LLM context size telemetry](context-telemetr
 Set `ARTEX_LLM_RECORD_PRIVACY=1` in the ARTEX server environment and restart
 that server. Use a server build that includes recording privacy mode before
 enabling recording. The GHCR Compose file may default to an older release
-that does not support this option. Set `ARTEX_IMAGE_TAG` to a release that
-includes privacy mode and follow the [GHCR upgrade procedure](../README.md#updating-and-upgrading),
+that does not support this option. Before upgrading, merge the target release's
+Compose file changes into the deployment, including the new privacy environment
+variable mapping. Set `ARTEX_IMAGE_TAG` to a release that includes privacy mode
+and follow the [GHCR upgrade procedure](../README.md#updating-and-upgrading),
 including the build-only profile and full Compose project upgrade, using the
 deployment's existing Compose file arguments. For source builds, use an
 updated server image. If enabling privacy mode on an already compatible
