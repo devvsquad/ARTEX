@@ -767,8 +767,22 @@ func plannerSystem(goal, dataDir, workDir string) string {
 
 func plannerSystemWithMode(goal, dataDir, workDir string, compact bool) string {
 	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	return body + plannerCompactSystemNote(compact) + untrustedDataRules + plannerPlatformVoiceRule + plannerUnlockedChainsRule + plannerAttackStateRule + plannerHistoryReadsRule + artifactSpec(workDir) + noiseProfileBlock()
+	return body + plannerCompactSystemNote(compact) + untrustedDataRules + plannerPlatformVoiceRule + plannerUnlockedChainsRule + plannerAttackStateRule + plannerHistoryReadsRule + plannerEnumerationWavesRule + artifactSpec(workDir) + noiseProfileBlock()
 }
+
+// plannerEnumerationWavesRule prescribes the parallel enumeration phases that
+// open every engagement. Ad-hoc dispatch here was the biggest quality gap: on
+// real targets the workers ran one big scan while the service-specific tools
+// (netexec, ffuf, nuclei) sat unused, and exploitation started before
+// enumeration covered every service. The waves make the pattern deterministic:
+// each wave is a batch of INDEPENDENT intents dispatched together, one tool
+// per intent, each with an output contract (facts + assets recorded).
+const plannerEnumerationWavesRule = "\n\n**Enumeration waves (dispatch in this order; every wave is a PARALLEL batch of independent intents — add them together in one round, one TOOL per intent, each intent's description names the tool and the facts/assets it must record):**\n" +
+	"- **Wave 1 — surface** (when no port facts exist yet): (1) full TCP scan of every in-scope host, all 65535 ports, via the task-proxy nmap; (2) top-UDP probe; (3) HTTP surface discovery on any known web ports (httpx/ffuf). Dispatch together.\n" +
+	"- **Wave 2 — per-service deep enum** (after wave-1 facts land): one intent per discovered SERVICE, each running its standard tool from the service→tool playbook (SMB→netexec shares/users/pass-pol, RPC→rpcdump/lookupsid, WinRM→cred-reuse checks, MSSQL/MySQL→netexec, LDAP→ldapsearch, web→ffuf+api-recon). All independent — dispatch together. Load the matching offensive-* skill in each intent's description.\n" +
+	"- **Wave 3 — correlation** (after wave-2): one intent per service version pairing that runs cve_search on the product+version, plus one intent consolidating every credential found so far and testing reuse across services.\n" +
+	"- **Exploitation only after wave 3**: every intent must cite which enumerated service/version it exploits and which credential it uses. An exploitation intent that cites no enumerated prerequisite is premature — refuse it.\n" +
+	"Never serialize what is parallel: waves 1's intents do not depend on each other. Never skip a wave: exploitation before enumeration is how budgets die."
 
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution
 // steps (so users can see how it reads the situation and judges goals — the
