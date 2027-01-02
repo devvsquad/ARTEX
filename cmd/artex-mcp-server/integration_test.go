@@ -1536,6 +1536,64 @@ func TestMCPControlTaskPG(t *testing.T) {
 		t.Fatalf("expected cleared planner_progress after resume_planning, got %+v err=%v", prog, err)
 	}
 
+	// 5b. Out-of-band DB-only pause on running tk1: resume_planning must reconcile
+	//     PostgreSQL instead of returning HTTP 200 running, paused=false while DB holds paused=true.
+	if err := es1.SavePlanningProgress(context.Background(), snap, "needs_attention", "mcp control db-only pause test", nil); err != nil {
+		t.Fatalf("SavePlanningProgress (db-only pause): %v", err)
+	}
+	if _, err := pg.Exec(`UPDATE tasks SET paused=true WHERE id=$1`, tk1NumID); err != nil {
+		t.Fatalf("set DB-only pause on tk1: %v", err)
+	}
+	respText = callMCPToolOK(t, mcpSrv, "artex_control_task", map[string]any{
+		"task_id": tk1.ID,
+		"action":  "resume_planning",
+	})
+	if err := json.Unmarshal([]byte(respText), &ctrlResp); err != nil {
+		t.Fatalf("decode db-only pause resume_planning response: %v (raw=%s)", err, respText)
+	}
+	assertControlState(ctrlResp)
+	stored1, err = pg.GetTask(tk1NumID)
+	if err != nil || stored1 == nil || stored1.Paused || stored1.Queued != ctrlResp.Queued {
+		t.Fatalf("tk1 durable DB state after db-only pause resume_planning = %+v (err=%v), response = %+v", stored1, err, ctrlResp)
+	}
+	prog, err = es1.PlanningProgress(context.Background())
+	if err != nil || prog.State != "" {
+		t.Fatalf("expected cleared planner_progress after db-only pause resume_planning, got %+v err=%v", prog, err)
+	}
+
+	// 5c. Out-of-band DB-only pause when admission is fenced (unresolved archive):
+	//     resume_planning must return HTTP 409, leave planner_progress intact, and keep paused=true in PostgreSQL.
+	if err := es1.SavePlanningProgress(context.Background(), snap, "needs_attention", "mcp control fenced db-only pause test", nil); err != nil {
+		t.Fatalf("SavePlanningProgress (fenced db-only pause): %v", err)
+	}
+	if _, err := pg.Exec(`UPDATE tasks SET paused=true WHERE id=$1`, tk1NumID); err != nil {
+		t.Fatalf("set fenced DB-only pause on tk1: %v", err)
+	}
+	var archiveID int64
+	if err := pg.QueryRow(`INSERT INTO task_archives(task_id, state) VALUES($1,$2) RETURNING id`, tk1NumID, db.Archiving).Scan(&archiveID); err != nil {
+		t.Fatalf("insert archiving fence for tk1: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pg.Exec(`DELETE FROM task_archives WHERE id=$1`, archiveID)
+	})
+	if errText := callMCPToolErr(t, mcpSrv, "artex_control_task", map[string]any{
+		"task_id": tk1.ID,
+		"action":  "resume_planning",
+	}); !strings.Contains(errText, "HTTP 409") {
+		t.Fatalf("fenced db-only pause resume_planning error = %q, want HTTP 409", errText)
+	}
+	stored1, err = pg.GetTask(tk1NumID)
+	if err != nil || stored1 == nil || !stored1.Paused {
+		t.Fatalf("tk1 must remain paused=true in DB after fenced resume_planning conflict, got %+v err=%v", stored1, err)
+	}
+	prog, err = es1.PlanningProgress(context.Background())
+	if err != nil || prog.State != "needs_attention" {
+		t.Fatalf("planner_progress must stay needs_attention after fenced resume_planning conflict, got %+v err=%v", prog, err)
+	}
+	if _, err := pg.Exec(`DELETE FROM task_archives WHERE id=$1`, archiveID); err != nil {
+		t.Fatalf("delete archiving fence for tk1: %v", err)
+	}
+
 	// 6. Invalid action and case-variant keys are rejected client-side and do not mutate tk2.
 	if errText := callMCPToolErr(t, mcpSrv, "artex_control_task", map[string]any{
 		"task_id": tk2.ID,
