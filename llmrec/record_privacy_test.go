@@ -522,6 +522,73 @@ func TestPrivateRecordProjectionMasksCredentialAcrossJSONBoundaries(t *testing.T
 	}
 }
 
+func TestPrivateRecordProjectionWithholdsCredentialsSpanningJSONTokens(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		secret   string
+		fragment string
+	}{
+		{"object tokens", `fixture-key":"fixture-value`, `{"fixture-key":"fixture-value"}`},
+		{"object tokens with braces", `fixture-key{}":"fixture-value`, `{"fixture-key{}":"fixture-value"}`},
+		{"object tokens with whitespace", `fixture-key": "fixture-value`, `{"fixture-key": "fixture-value"}`},
+		{"array tokens", "123,456", `[123,456]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request, err := json.Marshal(map[string]string{"password": tc.secret})
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := json.Marshal(map[string]string{"text": "Before " + tc.fragment + ` after {"safe":42} done`})
+			if err != nil {
+				t.Fatal(err)
+			}
+			record := db.LLMRecord{RequestBody: string(request), ResponseBody: string(response)}
+			projectPrivateRecord(&record, nil)
+			var projected struct {
+				Text string `json:"text"`
+			}
+			if err := json.Unmarshal([]byte(record.ResponseBody), &projected); err != nil {
+				t.Fatal(err)
+			}
+			want := "Before " + privacyMask + ` after {"safe":42} done`
+			if projected.Text != want {
+				t.Fatal("a credential spanning JSON tokens was not fully withheld, or unrelated text changed")
+			}
+		})
+	}
+}
+
+func TestPrivateRecordProjectionKeepsJSONWithPunctuationInsideString(t *testing.T) {
+	const secret = `fixture:"value",{}`
+	request, err := json.Marshal(map[string]string{"password": secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fragment, err := json.Marshal(map[string]any{"value": secret, "safe": 42})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := json.Marshal(map[string]string{"text": string(fragment)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := db.LLMRecord{RequestBody: string(request), ResponseBody: string(response)}
+	projectPrivateRecord(&record, nil)
+	var projected struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal([]byte(record.ResponseBody), &projected); err != nil {
+		t.Fatal(err)
+	}
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(projected.Text), &values); err != nil {
+		t.Fatalf("embedded JSON was not preserved: %v", err)
+	}
+	if string(values["value"]) != `"`+privacyMask+`"` || string(values["safe"]) != "42" {
+		t.Fatal("credential or unrelated JSON field was not projected correctly")
+	}
+}
+
 func TestPrivateRecordProjectionWithholdsPartlyCoveredJSONFragment(t *testing.T) {
 	const secret = `fixture-start{"value":"private`
 	response, err := json.Marshal(map[string]string{"text": `Before fixture-start{"value":"private-data","other":21} after {"safe":42} done`})

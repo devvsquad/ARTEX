@@ -424,7 +424,7 @@ func (p *recordRedactor) replacer() *strings.Replacer {
 	pairs := make([]string, 0, 2*len(keys))
 	for _, key := range keys {
 		pairs = append(pairs, key, privacyMask)
-		if strings.ContainsAny(key, "{}[]") {
+		if strings.ContainsAny(key, "{}[]\":,") {
 			p.boundarySpellings = append(p.boundarySpellings, key)
 		}
 	}
@@ -621,8 +621,41 @@ type credentialSpan struct {
 	start, end int
 }
 
+// JSON string contents and whole numeric tokens are projected through their
+// decoded values. Punctuation outside those token spans is structural.
+func jsonScalarSpans(original string, part encodedObject) []credentialSpan {
+	raw := original[part.start:part.end]
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.UseNumber()
+	var spans []credentialSpan
+	for {
+		start := int(decoder.InputOffset())
+		token, err := decoder.Token()
+		if err == io.EOF {
+			return spans
+		}
+		if err != nil {
+			return nil
+		}
+		end := int(decoder.InputOffset())
+		switch token.(type) {
+		case string, json.Number:
+			// Token skips separators and whitespace before a key or value.
+			for start < end && strings.ContainsRune(" ,:\t\r\n", rune(raw[start])) {
+				start++
+			}
+			if _, quoted := token.(string); quoted {
+				start++
+				end--
+			}
+			spans = append(spans, credentialSpan{part.start + start, part.start + end})
+		}
+	}
+}
+
 func (p *recordRedactor) crossingSpans(original string, parts []encodedObject) ([]credentialSpan, bool) {
 	var spans []credentialSpan
+	scalarSpans := make(map[int][]credentialSpan)
 	remainingWork := 8*len(original) + 64*1024
 	for _, spelling := range p.boundarySpellings {
 		for offset := 0; offset <= len(original)-len(spelling); {
@@ -643,9 +676,21 @@ func (p *recordRedactor) crossingSpans(original string, parts []encodedObject) (
 				continue
 			}
 			part := parts[first]
-			if start >= part.start && end <= part.end && (start != part.start || end != part.end) {
-				// Matches wholly inside JSON are handled by its decoded leaves.
-				continue
+			if start >= part.start && end <= part.end {
+				leaves, scanned := scalarSpans[first]
+				if !scanned {
+					remainingWork -= part.end - part.start
+					if remainingWork <= 0 {
+						return nil, false
+					}
+					leaves = jsonScalarSpans(original, part)
+					scalarSpans[first] = leaves
+				}
+				leaf := sort.Search(len(leaves), func(i int) bool { return leaves[i].end > start })
+				if leaf < len(leaves) && start >= leaves[leaf].start && end <= leaves[leaf].end {
+					// The decoder projects matching content in this single token.
+					continue
+				}
 			}
 			last := sort.Search(len(parts), func(i int) bool { return parts[i].start >= end }) - 1
 			spans = append(spans, credentialSpan{min(start, part.start), max(end, parts[last].end)})

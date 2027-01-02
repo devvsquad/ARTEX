@@ -22,11 +22,13 @@ Set `ARTEX_LLM_RECORD_PRIVACY=1` in the ARTEX server environment and restart
 that server. Use a server build that includes recording privacy mode before
 enabling recording. The GHCR Compose file may default to an older release
 that does not support this option. Set `ARTEX_IMAGE_TAG` to a release that
-includes it and pull the image using the deployment's Compose file arguments,
-or build the server image from updated source. For a supplied Compose
-deployment, set the option in `.env` and
-run `docker compose up -d artex` with the same Compose file arguments used for
-the deployment. Compose recreates the service when its configuration changes.
+includes privacy mode and follow the [GHCR upgrade procedure](../README.md#updating-and-upgrading),
+including the build-only profile and full Compose project upgrade, using the
+deployment's existing Compose file arguments. For source builds, use an
+updated server image. If enabling privacy mode on an already compatible
+deployment, set the option in `.env` and run `docker compose up -d artex` with
+the same Compose file arguments. Compose recreates the service when its
+configuration changes.
 `docker compose restart` retains the previous container environment. A shell
 variable can override `.env`, so unset or update any exported
 `ARTEX_LLM_RECORD_PRIVACY` value first. After recreation, verify that
