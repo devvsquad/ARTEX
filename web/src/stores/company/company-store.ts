@@ -9,18 +9,29 @@ import { persist } from "zustand/middleware";
 // `company`.
 type CompanyState = {
   companyId: number | null;
-  companyName: string;
-  setCompany: (id: number | null, name?: string) => void;
+  setCompany: (id: number | null) => void;
 };
 
 export const useCompanyStore = create<CompanyState>()(
   persist(
     (set) => ({
       companyId: null,
-      companyName: "",
-      setCompany: (id, name = "") => set({ companyId: id, companyName: id === null ? "" : name }),
+      setCompany: (id) => set({ companyId: id }),
     }),
-    { name: "artex-active-company" },
+    {
+      name: "artex-active-company",
+      version: 1,
+      partialize: ({ companyId }) => ({ companyId }),
+      // Version 0 persisted the display name too. Migrate immediately so the
+      // old name is removed from storage on reload, even before another switch.
+      migrate: (persistedState) => {
+        const companyId = (persistedState as { companyId?: unknown } | null)?.companyId;
+        return {
+          companyId:
+            typeof companyId === "number" && Number.isSafeInteger(companyId) && companyId > 0 ? companyId : null,
+        };
+      },
+    },
   ),
 );
 
