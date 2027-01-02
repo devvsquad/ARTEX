@@ -575,7 +575,7 @@ func workerSystemParts(proxyAddr, caCert, dataDir, runDir string) (staticPart, d
 	// caCert is present only when the recording MITM is on, which is exactly when
 	// the traffic_* tools are registered — so it gates the traffic-tool note.
 	// Optional finding guidance is added for every role after tool resolution.
-	staticPart = body + untrustedContentTail(body) + workerGrantsRule + workerTrafficBlock(caCert != "") + workerDebriefBlock() + sandboxEgressNote()
+	staticPart = body + untrustedContentTail(body) + workerGrantsRule + workerEnumerationRule + workerTrafficBlock(caCert != "") + workerDebriefBlock() + sandboxEgressNote()
 	dynamicHead = workerArtifactSpec(runDir) + noiseProfileBlock()
 	return staticPart, dynamicHead
 }
@@ -585,6 +585,13 @@ func workerSystemParts(proxyAddr, caCert, dataDir, runDir string) (staticPart, d
 // flows through the per-task egress proxy (address in $http_proxy), whose
 // CONNECT tunnel reaches any in-scope host:port — including non-HTTP ports
 // such as SSH.
+// workerEnumerationRule is code-owned and unconditional: ad-hoc probing is the
+// single biggest budget sink observed on real engagements. Workers holding any
+// read primitive must build a privilege map systematically (users → own identity
+// → boundary → configs) instead of guessing flag paths, and never re-probe a
+// path whose oracle answer is already known.
+const workerEnumerationRule = "\n\n**Enumeration discipline (any read primitive)**: when you hold a way to READ (file read, SQL SELECT, directory output), enumerate systematically before exploiting: (1) characterize the read oracle once (one file that must exist vs one that cannot) so every later answer is instantly classified; (2) enumerate users/accounts first (`/etc/passwd`, SAM/RPC, the app's user tables) — flag paths cannot be guessed before users are known; (3) identify the primitive's OWN identity (`/proc/self/status`, `SUSER_SNAME()`, `whoami`); (4) probe each real user's flag/config paths exactly ONCE — empty vs content answers map the privilege boundary, and the boundary IS the finding; (5) sweep config/credential files in value order (service env, systemd units, app configs, cron, own dotfiles) — password reuse across accounts is the most common bridge. Load the primitive-enumeration skill when it is available. Record coverage for every probed path: a known-empty answer must never be re-probed by a later intent."
+
 func sandboxEgressNote() string {
 	if !SandboxRequired() {
 		return ""
