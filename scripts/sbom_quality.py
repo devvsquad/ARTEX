@@ -93,9 +93,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sbom", type=Path)
     parser.add_argument("report", type=Path)
+    parser.add_argument("--summary", type=Path, help="write a numeric-only audit summary")
     args = parser.parse_args()
     try:
+        if args.summary is not None:
+            # An unreadable or malformed document has no trustworthy counts.
+            args.summary.write_text(json.dumps({"audit_complete": 0}) + "\n", encoding="utf-8")
         report = audit(json.loads(args.sbom.read_text(encoding="utf-8")))
+        if args.summary is not None:
+            summary = {
+                "audit_complete": 1,
+                "components": report["components"],
+                "missing_licenses": len(report["missing_licenses"]),
+                "missing_versions": len(report["missing_versions"]),
+                "missing_purls": len(report["missing_purls"]),
+                "golang_present": int("golang" in report["ecosystems"]),
+                "npm_present": int("npm" in report["ecosystems"]),
+            }
+            args.summary.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
         args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     except (OSError, ValueError) as exc:
         print(f"SBOM quality check failed: {exc}", file=sys.stderr)

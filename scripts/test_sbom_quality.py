@@ -53,16 +53,27 @@ class SBOMQualityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             sbom = Path(temp) / "sbom.json"
             report = Path(temp) / "quality.json"
+            summary = Path(temp) / "summary.json"
             sbom.write_text(json.dumps({"bomFormat": "CycloneDX", "components": [
                 {"name": "go-example", "purl": "pkg:golang/example", "version": "1.0"},
                 {"name": "npm-example", "purl": "pkg:npm/example", "version": "2.0",
                  "licenses": [{"license": {"id": "MIT"}}]},
             ]}), encoding="utf-8")
-            result = subprocess.run([sys.executable, str(SCRIPT), str(sbom), str(report)],
+            result = subprocess.run([sys.executable, str(SCRIPT), str(sbom), str(report),
+                                     "--summary", str(summary)],
                                     capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Missing declared licences: 1", result.stdout)
             self.assertEqual(json.loads(report.read_text())["components"], 2)
+            self.assertEqual(json.loads(summary.read_text(encoding="utf-8")), {
+                "audit_complete": 1,
+                "components": 2,
+                "missing_licenses": 1,
+                "missing_versions": 0,
+                "missing_purls": 0,
+                "golang_present": 1,
+                "npm_present": 1,
+            })
 
     def test_requires_both_ecosystems_and_writes_diagnostics(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -77,6 +88,40 @@ class SBOMQualityTests(unittest.TestCase):
             self.assertEqual(json.loads(report.read_text())["missing_versions"],
                              [{"name": "example", "purl": "pkg:golang/example"}])
             self.assertIn("must contain Go and npm", result.stderr)
+
+    def test_failure_summary_contains_only_numeric_counts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            sbom = Path(temp) / "sbom.json"
+            report = Path(temp) / "quality.json"
+            summary = Path(temp) / "summary.json"
+            sbom.write_text(json.dumps({"bomFormat": "CycloneDX", "components": [
+                {"name": "fictional-internal-package", "purl": "pkg:golang/example"},
+            ]}), encoding="utf-8")
+            result = subprocess.run([sys.executable, str(SCRIPT), str(sbom), str(report),
+                                     "--summary", str(summary)], capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("fictional-internal-package", report.read_text(encoding="utf-8"))
+            self.assertEqual(json.loads(summary.read_text(encoding="utf-8")), {
+                "audit_complete": 1,
+                "components": 1,
+                "missing_licenses": 1,
+                "missing_versions": 1,
+                "missing_purls": 0,
+                "golang_present": 1,
+                "npm_present": 0,
+            })
+
+    def test_unreadable_document_leaves_only_incomplete_summary(self):
+        with tempfile.TemporaryDirectory() as temp:
+            sbom = Path(temp) / "sbom.json"
+            report = Path(temp) / "quality.json"
+            summary = Path(temp) / "summary.json"
+            sbom.write_text("invalid JSON", encoding="utf-8")
+            result = subprocess.run([sys.executable, str(SCRIPT), str(sbom), str(report),
+                                     "--summary", str(summary)], capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 1)
+            self.assertFalse(report.exists())
+            self.assertEqual(json.loads(summary.read_text(encoding="utf-8")), {"audit_complete": 0})
 
 
 if __name__ == "__main__":
