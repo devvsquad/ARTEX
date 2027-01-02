@@ -32,6 +32,7 @@ func openProxyPool(t *testing.T) *DB {
 }
 
 func TestNormalizeProxyAddress(t *testing.T) {
+	t.Parallel()
 	ok := map[string]string{
 		"http://proxy.example":                 "http://proxy.example:80",
 		"  HTTP://Proxy.Example:3128/ ":        "http://proxy.example:3128",
@@ -48,7 +49,7 @@ func TestNormalizeProxyAddress(t *testing.T) {
 		}
 	}
 	for _, in := range []string{"", "proxy.example:3128", "ftp://proxy.example", "socks4://p.example", "http://",
-		"http://p.example/path", "http://p.example?x=1", "http://p.example#f", "http://p.example:", "http://p.example:0",
+		"http://p.example/path", "http://p.example?x=1", "http://p.example?", "http://p.example#f", "http://p.example#", "http://p.example:", "http://p.example:0",
 		"http://p.example:65536", "http://p.example:abc", "mailto:x@y"} {
 		if got, err := NormalizeProxyAddress(in); !errors.Is(err, ErrProxyPoolInvalid) {
 			t.Errorf("NormalizeProxyAddress(%q) = %q, %v; want ErrProxyPoolInvalid", in, got, err)

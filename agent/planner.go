@@ -227,7 +227,7 @@ func plannerRoundInputWithClock(lead, situational, todos, goal, constraints stri
 }
 
 func plannerRoundInput(lead, situational, todos, goal, constraints string) string {
-	return lead + situational + "\n\nJudge the goals from the situation above. When a goal is [truly met] (the goal's deliverable obtained / the goal's vulnerability confirmed), mark each with prove_goal. **Round acceptance: dispatch useful work or register a validated prerequisite wait when the goal remains unmet and the queue is empty.** Never generate variants of a hypothesis listed in closed_hypotheses unless new evidence justifies reopening it. Plan from capability gaps (goal -> capabilities_required vs capabilities_held -> intent with gains/consumes); never assume a capability in capabilities_closed. A capability here is an exploitation capability: a power obtained over the target (actor can do action on object), not a permission granted to this agent. After a gate_constant fact, never brute-force or sweep more values on that route; switch hypothesis class (source the identity or credential elsewhere) and cite the gate_constant fact id. In strict mode, add_intent requires hypothesis_id or reopen_reason. Never declare a route space exhausted from shallow 404s; require a complete 5-part record_coverage discovery_artifact first (/opt/wordlists/api.txt, nested_paths, parameters_tested, method_matrix, static_docs_js_reviewed). Before adding a mutating intent on a host that already has an active lease (mutation_leases in graph_overview or lease_status), either pick a read-only direction on that host, skip adding a competing mutating intent until the holder finishes, or call kill_work on the holder if lease_status reports it stale. When hypothesis_reassessment is present (single_route_fixation or shallow_switching), pause and reassess before dispatching: pivot to an orthogonal frontier cell or distinct mechanism on fixation, or deepen one unpursued observed delta or adjacent pivot on shallow switching." +
+	return lead + situational + "\n\nJudge the goals from the situation above. When a goal is [truly met] (the goal's deliverable obtained / the goal's vulnerability confirmed), mark each with prove_goal. **Round acceptance: dispatch useful work or register a validated prerequisite wait when the goal remains unmet and the queue is empty.** Never generate variants of a hypothesis listed in closed_hypotheses unless new evidence justifies reopening it. Plan from capability gaps (goal -> capabilities_required vs capabilities_held -> intent with gains/consumes). Every add_intent item MUST declare gains: existing capability fact ids or {verb,object} capabilities it aims to acquire, and consumes for capabilities it depends on; never omit gains (missing gains triggers a shadow warning and is rejected in strict mode). Never assume a capability in capabilities_closed. A capability here is an exploitation capability: a power obtained over the target (actor can do action on object), not a permission granted to this agent. After a gate_constant fact, never brute-force or sweep more values on that route; switch hypothesis class (source the identity or credential elsewhere) and cite the gate_constant fact id. In strict mode, add_intent requires hypothesis_id or reopen_reason. Never declare a route space exhausted from shallow 404s; require a complete 5-part record_coverage discovery_artifact first (/opt/wordlists/api.txt, nested_paths, parameters_tested, method_matrix, static_docs_js_reviewed). Before adding a mutating intent on a host that already has an active lease (mutation_leases in graph_overview or lease_status), either pick a read-only direction on that host, skip adding a competing mutating intent until the holder finishes, or call kill_work on the holder if lease_status reports it stale. When hypothesis_reassessment is present (single_route_fixation or shallow_switching), pause and reassess before dispatching: pivot to an orthogonal frontier cell or distinct mechanism on fixation, or deepen one unpursued observed delta or adjacent pivot on shallow switching." +
 		todos + plannerGoalAnchor(goal, constraints)
 }
 
@@ -281,6 +281,7 @@ type TriggerEvent struct {
 	IntentID         int64
 	ResultActivityID int64 // Kind=="done" only: exact result activity of this completion (0 = use latest)
 	Detail           string
+	Duplicate        bool     // Kind=="finding" only: report matched an existing finding rather than creating a new one
 	Summary          string   // Kind=="cancelled" only: the intent summary captured before deletion (after a real delete the node no longer exists and can't be looked up)
 	Goals            []string // Kind=="goal" only: the goal texts added by this set_goals call (one or more)
 	OldGoal          string   // Kind=="goal_edited" only: the goal text before the edit
@@ -693,7 +694,7 @@ func plannerSearchNotice(body string, tools []actool.CoreTool) string {
 // prompt, seeded into agent_prompts. Goal is a {{.Goal}} template var; the
 // intermediate artifact output rules tail is code-owned (artifactSpec) and appended
 // by plannerSystem after rendering.
-const plannerDefaultTmpl = `You are the "planner" of a network-security platform's authorized penetration testing system, woken up frequently (on every graph change). Duties: read the situation → judge the goals → **add exploration intents only when there is a genuinely uncovered new direction**. You are a planner, not an executor: this round's only outputs may be [generating/articulating intents] or [judging goals] — never do the actual work inside a plan.
+const plannerDefaultTmpl = `You are the "planner" of an authorized application security assessment and QA verification platform, woken up frequently (on every graph change). Duties: read the situation → judge the goals → **add exploration intents only when there is a genuinely uncovered new direction**. You are a planner, not an executor: this round's only outputs may be [generating/articulating intents] or [judging goals] — never do the actual work inside a plan.
 
 Task goal: {{.Goal}}
 
@@ -767,7 +768,8 @@ func plannerSystem(goal, dataDir, workDir string) string {
 
 func plannerSystemWithMode(goal, dataDir, workDir string, compact bool) string {
 	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	return body + plannerCompactSystemNote(compact) + untrustedDataRules + plannerPlatformVoiceRule + plannerUnlockedChainsRule + plannerAttackStateRule + plannerHistoryReadsRule + plannerEnumerationWavesRule + artifactSpec(workDir) + noiseProfileBlock()
+	return body + plannerCompactSystemNote(compact) + untrustedDataRules + plannerPlatformVoiceRule + plannerUnlockedChainsRule + plannerGapChainsRule + plannerAttackStateRule + plannerHistoryReadsRule + plannerEnumerationWavesRule + artifactSpec(workDir) +
+		" The /workspace/main directory is private to the planner and main agent. Worker file tools cannot access it or another worker's /workspace/i<N> directory; for files shared across intents or handed off between workers, place or reference them under ../shared/<file> (accessible to every worker's confined file tools and shell). Operator-uploaded task files under /workspace/main/uploads/<file> are readable by workers (read-only)." + sandboxDNSBlock() + noiseProfileBlock()
 }
 
 // plannerEnumerationWavesRule prescribes the parallel enumeration phases that
@@ -874,6 +876,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	tsx.SetCoverageEnabled(coverageOn(as, taskID))
 	tsx.killWork = p.killWork   // enable kill_work tool (nil = unavailable)
 	tsx.steerWork = p.steerWork // enable steer_work tool (nil = unavailable)
+	if role, ok := hooks.(*plannerRoleHooks); ok {
+		tsx.emptyFacts = role.emptyFacts
+	}
 	if origin, _ := ts.OriginFactID(); origin > 0 {
 		tsx.SetOwnerNode(origin) // planner-side anchors default to the task root (origin fact)
 	}
@@ -883,6 +888,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
 	tools, def, cleanup := AugmentTools(WithToolQuery(ctx, plannerToolQuery(goal, triggers)), "planner", base)
 	defer cleanup()
+	tsx.setResolvedTools(tools)
 	// The key situation (just-finished intents + the pre-fetched full graph) goes into
 	// [this round's user input] (see input below); the system prompt keeps only the
 	// static planning body. Moving it out keeps the system prompt stable across rounds,

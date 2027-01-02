@@ -20,6 +20,7 @@ func testIntentNode(id int64, state, summary string, assets []int64) *db.Node {
 }
 
 func TestFindDuplicateIntent(t *testing.T) {
+	t.Parallel()
 	running := testIntentNode(126, "running", "Exploit kernel LPE CVE-2026-99477 PoC on host 10.0.0.5", []int64{7})
 	other := testIntentNode(140, "open", "Enumerate subdomains of example.com", []int64{7})
 	done := testIntentNode(150, "done", "Exploit kernel LPE CVE-2026-99477 PoC on host 10.0.0.5", []int64{7})
@@ -105,7 +106,9 @@ func TestAddIntentRejectsDuplicateInFlight(t *testing.T) {
 	if created.IsError {
 		t.Fatal(created.Flatten())
 	}
-	createdID, err := strconv.ParseInt(strings.TrimPrefix(created.Flatten(), "intent created: "), 10, 64)
+	out := created.Flatten()
+	firstLine := strings.SplitN(out, "\n", 2)[0]
+	createdID, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(firstLine, "intent created: ")), 10, 64)
 	if err != nil {
 		t.Fatal(created.Flatten(), err)
 	}

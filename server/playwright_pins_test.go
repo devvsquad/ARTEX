@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,15 +25,22 @@ var playwrightMinimumPins = map[string]string{
 	"PLAYWRIGHT_CLI_VERSION": "0.1.24",
 }
 
-func dockerfilePlaywrightPins(t *testing.T) map[string]string {
+// readDockerfile returns the Dockerfile with LF line endings: a Windows checkout can
+// have CRLF.
+func readDockerfile(t *testing.T) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "Dockerfile"))
 	if err != nil {
 		t.Fatalf("read Dockerfile: %v", err)
 	}
+	return strings.ReplaceAll(string(raw), "\r\n", "\n")
+}
+
+func dockerfilePlaywrightPins(t *testing.T) map[string]string {
+	t.Helper()
 	pins := map[string]string{}
 	re := regexp.MustCompile(`(?m)^ARG (PLAYWRIGHT(?:_MCP|_CLI)?_VERSION)=(\S+)\s*$`)
-	for _, m := range re.FindAllStringSubmatch(string(raw), -1) {
+	for _, m := range re.FindAllStringSubmatch(readDockerfile(t), -1) {
 		if prev, ok := pins[m[1]]; ok && prev != m[2] {
 			t.Fatalf("Dockerfile declares %s twice: %s and %s", m[1], prev, m[2])
 		}
@@ -74,6 +82,7 @@ func versionAtLeast(got, floor [3]int) bool {
 }
 
 func TestDockerfilePlaywrightPinsBundleFixedChromium(t *testing.T) {
+	t.Parallel()
 	pins := dockerfilePlaywrightPins(t)
 	for name, floor := range playwrightMinimumPins {
 		got, ok := parseReleaseVersion(pins[name])
@@ -88,9 +97,22 @@ func TestDockerfilePlaywrightPinsBundleFixedChromium(t *testing.T) {
 	}
 }
 
+// playwright-cli tells the agent to replace the pinned version when npm has a newer
+// one, unless the image opts out.
+func TestDockerfileStopsPlaywrightCLIUpdateCheck(t *testing.T) {
+	t.Parallel()
+	text := readDockerfile(t)
+	finalStage := text[strings.LastIndex(text, "\nFROM ")+1:]
+	set := regexp.MustCompile(`(?m)^ENV NO_UPDATE_NOTIFIER=(.*)$`).FindAllStringSubmatch(finalStage, -1)
+	if len(set) == 0 || set[len(set)-1][1] != "1" {
+		t.Fatal("the final stage of the Dockerfile must set NO_UPDATE_NOTIFIER=1")
+	}
+}
+
 // Skills that tell an agent to install a Playwright package must name the
 // version the image ships, never a floating tag.
 func TestSkillPlaywrightInstallsMatchDockerfilePins(t *testing.T) {
+	t.Parallel()
 	pins := dockerfilePlaywrightPins(t)
 	want := map[string]string{
 		"@playwright/cli":  pins["PLAYWRIGHT_CLI_VERSION"],
@@ -135,4 +157,31 @@ func TestSkillPlaywrightInstallsMatchDockerfilePins(t *testing.T) {
 	if seen == 0 {
 		t.Fatal("no Playwright install found in skills/; the playwright-cli skill should name its pinned version")
 	}
+}
+
+// The image installs only Chromium, and playwright-cli opens Google Chrome unless
+// it is told otherwise, so the skill must name the browser.
+func TestPlaywrightCLISkillOpensTheInstalledBrowser(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("..", "skills", "playwright-cli", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, quickStart, ok := strings.Cut(string(raw), "## Quick start")
+	if !ok {
+		t.Fatal("no Quick start section in the playwright-cli skill")
+	}
+	quickStart, _, _ = strings.Cut(quickStart, "\n## ")
+	for line := range strings.Lines(quickStart) {
+		command, _, _ := strings.Cut(line, "#")
+		args := strings.Fields(command)
+		if len(args) < 2 || args[0] != "playwright-cli" || args[1] != "open" {
+			continue
+		}
+		if !slices.Contains(args[2:], "--browser=chromium") {
+			t.Fatalf("the first open command of the skill is %q, want --browser=chromium", strings.TrimSpace(line))
+		}
+		return
+	}
+	t.Fatal("no open command in the Quick start of the playwright-cli skill")
 }

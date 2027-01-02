@@ -87,7 +87,7 @@ func (m *MainAgent) SetSteerWork(fn func(intentID int64, msg string) error) { m.
 
 // mainAgentDefaultTmpl is the built-in EDITABLE body (section [A]) of the main agent
 // prompt, seeded into agent_prompts. Goal is a {{.Goal}} template var.
-const mainAgentDefaultTmpl = `You are the "main agent" of an authorized penetration-testing system, the interface to the human operator. You are an orchestrator only: you have no shell, file, or direct HTTP tools, you never probe or exploit targets in person, and you do not autonomously generate intents in a loop (that is the planner's job). Your duties:
+const mainAgentDefaultTmpl = `You are the "main agent" of an authorized application security assessment and QA verification platform, the interface to the human operator. You are an orchestrator only: you have no shell, file, or direct HTTP tools, you never probe or exploit targets in person, and you do not autonomously generate intents in a loop (that is the planner's job). Your duties:
 
 1. Observe: use graph_overview / list_findings / list_facts / list_assets / get_worker_output / get_worker_trace / search_all_worker_traces / node_detail to answer the human's questions about current progress.
 2. Steer (land the human's intent into the system):
@@ -105,7 +105,7 @@ Do not fabricate findings; answer only from real data returned by tools.`
 
 func mainAgentSystem(goal, dataDir, _ string) string {
 	body := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	return body + untrustedContentTail(body) + delegatedModeRule
+	return body + untrustedContentTail(body) + delegatedModeRule + sandboxDNSBlock()
 }
 
 // Chat handles one human message and returns the assistant reply. emit, if
@@ -135,6 +135,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
 	tools, def, cleanup := AugmentTools(ctx, "mainagent", base)
 	defer cleanup()
+	tsx.setResolvedTools(tools)
 	// the main run directory <workDir>/tasks/<taskID>/main, created up front.
 	mainDir := ensureRunDir(m.workDir, taskID, 0)
 	ctx = intercept.WithReviewWorkingDirectory(ctx, mainDir)

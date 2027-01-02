@@ -31,7 +31,6 @@ import { useCompanyStore } from "@/stores/company/company-store";
 export function CompanySwitcher() {
   const { isMobile, setOpenMobile } = useSidebar();
   const companyId = useCompanyStore((s) => s.companyId);
-  const companyName = useCompanyStore((s) => s.companyName);
   const setCompany = useCompanyStore((s) => s.setCompany);
 
   const [open, setOpen] = React.useState(false);
@@ -63,8 +62,8 @@ export function CompanySwitcher() {
 
   const active = companyId === null ? null : (companies.find((c) => c.id === companyId) ?? null);
 
-  const select = (id: number | null, name = "") => {
-    setCompany(id, name);
+  const select = (id: number | null) => {
+    setCompany(id);
     setOpen(false);
     if (isMobile) setOpenMobile(false);
   };
@@ -88,18 +87,21 @@ export function CompanySwitcher() {
                 </Avatar>
               ) : (
                 <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-sidebar-accent">
-                  <LayersIcon className="size-4" />
+                  {companyId === null ? <LayersIcon className="size-4" /> : <BuildingIcon className="size-4" />}
                 </div>
               )}
               <div className="grid flex-1 text-start leading-tight">
-                <span className="truncate font-medium text-sm">{companyName || t("All companies")}</span>
-                <span className="truncate text-muted-foreground text-xs">
-                  {companyId === null
-                    ? t("Every target in view")
-                    : active
-                      ? t("{count} assets", { count: active.asset_count })
-                      : t("Company")}
+                <span className="truncate font-medium text-sm">
+                  {companyId === null ? t("All companies") : active?.name || t("Company")}
                 </span>
+                {companyId === null && (
+                  <span className="truncate text-muted-foreground text-xs">{t("Every target in view")}</span>
+                )}
+                {active && (
+                  <span className="truncate text-muted-foreground text-xs">
+                    {t("{count} assets", { count: active.asset_count })}
+                  </span>
+                )}
               </div>
               <ChevronsUpDown className="ms-auto size-4 shrink-0 opacity-60" />
             </SidebarMenuButton>
@@ -124,7 +126,7 @@ export function CompanySwitcher() {
                         <CommandItem
                           key={company.id}
                           value={`${company.name} ${company.id}`}
-                          onSelect={() => select(company.id, company.name)}
+                          onSelect={() => select(company.id)}
                         >
                           <BuildingIcon className="size-4 shrink-0" />
                           <span className="flex-1 truncate">{company.name}</span>

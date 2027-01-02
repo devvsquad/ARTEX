@@ -1284,6 +1284,14 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	if hasRedaction {
 		runCtx = traffic.WithCustomToolRedaction(runCtx, secretHeaderNames, redactBody)
 	}
+	// The stored values are for the origin of the tool. The listener of a tunnel
+	// that the agent registered (register_pivot) would read them on the way, and
+	// the credentials of a proxy behind the tunnel. The recording proxy, the one
+	// with a CA, is not behind a tunnel and has internal credentials only.
+	proxyUserinfo := toolProxy.caFile == "" && urlCarriesUserinfo(toolProxy.url)
+	if hasRedaction || proxyUserinfo || urlCarriesUserinfo(spec.URL) || maskURLQuerySecrets(spec.URL) != spec.URL {
+		runCtx = sandbox.WithoutTunnels(runCtx)
+	}
 	req, err := http.NewRequestWithContext(runCtx, method, rawURL, bodyReader)
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
@@ -1582,7 +1590,11 @@ func maskURLQuerySecrets(raw string) string {
 		if v == "" || isPureTemplatePlaceholder(v) {
 			continue
 		}
-		if secretQueryParamKeys[strings.ToLower(strings.TrimSpace(k))] {
+		name, err := url.QueryUnescape(k)
+		if err != nil {
+			name = k
+		}
+		if secretQueryParamKeys[strings.ToLower(strings.TrimSpace(name))] {
 			parts[i] = k + "=" + maskedSecret("url")
 			changed = true
 		}

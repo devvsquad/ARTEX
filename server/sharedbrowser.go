@@ -90,6 +90,9 @@ type sharedBrowserConfig struct {
 	// TaskProxy creates a loopback browser proxy dedicated to one task. Nil
 	// keeps the previous static-proxy behavior (tests/operator-only setups).
 	TaskProxy func(taskID string) (*traffic.BrowserProxy, error)
+	// Harvest receives the requests that the pages of a task make
+	// (sharedbrowser_cdp_harvest.go). Nil observes nothing.
+	Harvest *cdpHarvestHooks
 }
 
 // sbPage is one open tab as the server tracks it.
@@ -358,6 +361,12 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 		args = append(args,
 			"--proxy-server="+proxy,
 			"--proxy-bypass-list=<-loopback>",
+			// An HTTP proxy carries TCP only, so keep WebRTC, mDNS and QUIC off
+			// plain UDP while one is configured. Chromium reads only the last
+			// --disable-features: add further feature names to this one.
+			"--webrtc-ip-handling-policy=disable_non_proxied_udp",
+			"--disable-quic",
+			"--disable-features=WebRtcHideLocalIpsWithMdns",
 		)
 	}
 	if caSPKI != "" {

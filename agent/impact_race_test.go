@@ -50,6 +50,7 @@ func raceCite(b *raceBatch, attempts ...int) []citedExchange {
 }
 
 func TestImpactRace(t *testing.T) {
+	t.Parallel()
 	ok, no := raceAnswer{status: 200, body: `{"credit":10,"id":41}`}, raceAnswer{status: 409, body: "used"}
 	ok2 := raceAnswer{status: 200, body: `{"credit":10,"id":42}`}
 	control := func(status int) citedExchange {
@@ -122,6 +123,7 @@ func TestImpactRace(t *testing.T) {
 
 // Two requests are the same only when they are sent alike.
 func TestNewRaceBatchTellsRequestsApart(t *testing.T) {
+	t.Parallel()
 	base := func() (wire.RawHTTPRequest, wire.RawHTTPResult) {
 		return wire.RawHTTPRequest{Method: "POST", URL: "https://app.test/a"}, wire.RawHTTPResult{StatusCode: 200, RequestHead: []byte("h"), RequestBody: []byte("b")}
 	}
@@ -144,6 +146,7 @@ func TestNewRaceBatchTellsRequestsApart(t *testing.T) {
 // Two answers that differ only far behind their beginning count as one answer: to
 // compare more would hold the tool for seconds.
 func TestNewRaceBatchComparesABoundedAnswer(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("x", maxRaceAnswer)
 	for body, same := range map[string]bool{long[1:] + "y": false, long + "y": true} {
 		b := testBatch("POST", 2, raceAnswer{status: 200, body: long + "z"}, raceAnswer{status: 200, body: body})
@@ -154,6 +157,7 @@ func TestNewRaceBatchComparesABoundedAnswer(t *testing.T) {
 }
 
 func TestRaceRegistryBounds(t *testing.T) {
+	t.Parallel()
 	var r raceRegistry
 	add := func(task, id string) {
 		r.add(&raceBatch{task: task, attempts: []raceAttempt{{exchangeID: id}}})
@@ -241,5 +245,76 @@ func TestRaceHTTPToolRemembersItsBatch(t *testing.T) {
 	}
 	if v := judgeRace([]citedExchange{{role: "proof", AccessExchange: traffic.AccessExchange{ID: rec.ids[0]}, race: b}}); v != (impactVerdict{}) {
 		t.Errorf("two accepted attempts of four: %+v %+v", v, b.attempts)
+	}
+}
+
+func TestRaceWonOnceIgnoresTransientAndSingleAttempt(t *testing.T) {
+	t.Parallel()
+	req := [32]byte{1}
+	ok := raceAttempt{request: req, status: 200, accepted: true}
+	for _, tc := range []struct {
+		name     string
+		attempts []raceAttempt
+		want     bool
+	}{
+		{"single_attempt", []raceAttempt{ok}, false},
+		{"with_401", []raceAttempt{ok, {request: req, status: 401}}, false},
+		{"with_408", []raceAttempt{ok, {request: req, status: 408}}, false},
+		{"with_429", []raceAttempt{ok, {request: req, status: 429}}, false},
+		{"with_409_conflict", []raceAttempt{ok, {request: req, status: 409}}, true},
+	} {
+		b := &raceBatch{attempts: tc.attempts}
+		if got := b.wonOnce(); got != tc.want {
+			t.Errorf("%s: wonOnce()=%v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestJudgeRaceControlRefusedChecksHeaders(t *testing.T) {
+	t.Parallel()
+	authHdr := []traffic.HARHeader{{Name: "Authorization", Value: "Bearer live-tok"}}
+	ok := raceAnswer{status: 200, body: "ok"}
+	batch := testBatch("POST", 2, ok, ok)
+	proof1 := post(cite("proof", "https://app.test/redeem", 200, "ok"), "code=A")
+	proof1.ID = "r-0"
+	proof1.Headers = authHdr
+	proof1.race = batch
+	proof2 := post(cite("proof", "https://app.test/redeem", 200, "ok"), "code=A")
+	proof2.ID = "r-1"
+	proof2.Headers = authHdr
+	proof2.race = batch
+
+	unauthBase := post(cite("baseline", "https://app.test/redeem", 403, "forbidden"), "code=A")
+	unauthBase.ID = "b1"
+	if v := judgeRace([]citedExchange{proof1, proof2, unauthBase}); v.doubt == "" {
+		t.Fatalf("unauthenticated 403 baseline should not validate authenticated race: %+v", v)
+	}
+
+	otherHostBase := unauthBase
+	otherHostBase.Headers = append(append([]traffic.HARHeader{}, authHdr...), traffic.HARHeader{Name: "Host", Value: "other.test"})
+	if v := judgeRace([]citedExchange{proof1, proof2, otherHostBase}); v.doubt == "" {
+		t.Fatalf("mismatched Host 403 baseline should not validate race: %+v", v)
+	}
+
+	sameAuthBase := unauthBase
+	sameAuthBase.Headers = append(append([]traffic.HARHeader{}, authHdr...), traffic.HARHeader{Name: "User-Agent", Value: "other"})
+	if v := judgeRace([]citedExchange{proof1, proof2, sameAuthBase}); v != (impactVerdict{}) {
+		t.Fatalf("matching authenticated 403 baseline should validate race: %+v", v)
+	}
+
+	bigBody := strings.Repeat("a", 70000)
+	bigP1 := post(cite("proof", "https://app.test/redeem", 200, "ok"), bigBody)
+	bigP1.ID = "r-0"
+	bigP1.Headers = append([]traffic.HARHeader{{Name: "Content-Type", Value: "text/plain"}}, authHdr...)
+	bigP1.race = batch
+	bigP2 := post(cite("proof", "https://app.test/redeem", 200, "ok"), bigBody)
+	bigP2.ID = "r-1"
+	bigP2.Headers = bigP1.Headers
+	bigP2.race = batch
+	bigBase := post(cite("baseline", "https://app.test/redeem", 403, "forbidden"), bigBody)
+	bigBase.ID = "b-big"
+	bigBase.Headers = bigP1.Headers
+	if v := judgeRace([]citedExchange{bigP1, bigP2, bigBase}); v != (impactVerdict{}) {
+		t.Fatalf("matching authenticated 403 baseline with 70 KiB body should validate race: %+v", v)
 	}
 }

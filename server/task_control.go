@@ -8,12 +8,14 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 const maxBatchControlIDs = 100
@@ -24,7 +26,20 @@ const maxBatchControlIDs = 100
 // (the chain self-heals on the next resolution call when breakers close).
 const llmQuotaPauseCooldown = 10 * time.Minute
 
-var errLocalPauseIncomplete = errors.New("local pause is incomplete; retry pause before resuming")
+var taskControlActions = []string{"pause", "resume", "resume_planning"}
+
+// TaskControlActions returns a defensive copy of the actions accepted by
+// POST /api/tasks/{id}/control.
+func TaskControlActions() []string {
+	return slices.Clone(taskControlActions)
+}
+
+// ValidTaskControlAction reports whether action is accepted by POST /api/tasks/{id}/control.
+func ValidTaskControlAction(action string) bool {
+	return slices.Contains(taskControlActions, action)
+}
+
+var errLocalPauseIncomplete = errors.New("pause is incomplete; retry pause before resuming")
 
 type taskControlResult struct {
 	ID     string `json:"id"`
@@ -186,6 +201,7 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		if pauseCause == nil {
 			pauseCause = agent.AbortPausedByUser
 		}
+		t.sandboxParkPending = false
 		cleanupErr := s.engine.pause(t.ID, pauseCause)
 		if cleanupErr != nil {
 			t.localPauseIncomplete = true
@@ -202,7 +218,7 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 			// no pause state to persist; clearing the record is what
 			// unblocks Resume.
 			if cleanupErr != nil {
-				return out, fmt.Errorf("retry pause to finish local process cleanup: %w", cleanupErr)
+				return out, fmt.Errorf("retry pause to finish process cleanup: %w", cleanupErr)
 			}
 			t.localPauseIncomplete = false
 			out.Status = lifecycle.Status
@@ -229,7 +245,7 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		s.clearPausedSandboxSeen(t.ID)
 		out.Paused, out.Status = true, "paused"
 		if cleanupErr != nil {
-			return out, fmt.Errorf("task paused; retry pause to finish local process cleanup: %w", cleanupErr)
+			return out, fmt.Errorf("task paused; retry pause to finish process cleanup: %w", cleanupErr)
 		}
 		t.localPauseIncomplete = false
 		go s.reconcileConcurrency()
@@ -283,35 +299,122 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		out.Queued = queued
 		out.Status = map[bool]string{true: "queued", false: "running"}[queued]
 	case "resume_planning":
+		// Reconcile a persisted stop memory has not seen first, matching
+		// case "resume", so a task paused, queued, terminated, or deleted
+		// only in the database takes the right branch instead of acting on
+		// stale in-memory state.
+		if lifecycle := t.lifecycleSnapshot(); !lifecycle.Paused && lifecycle.Status != "paused" &&
+			t.Store != nil && !isTerminalStatus(lifecycle.Status) && !s.engine.IsDeleting(t.ID) {
+			if _, err := s.reconcilePersistedStateForResumePlanning(t); err != nil {
+				return out, err
+			}
+		}
 		// A paused task takes the full resume, which clears the planner
 		// recovery state as well. A done task with a reopened goal takes
 		// the same revival. Otherwise only planning is resumed.
-		if t.lifecycleSnapshot().Paused || s.doneWithOpenGoal(t) {
+		if lifecycle := t.lifecycleSnapshot(); lifecycle.Paused || lifecycle.Status == "paused" || s.doneWithOpenGoal(t) {
 			return s.applyTaskControlWithCause(t, "resume", pauseCause)
 		}
-		unlock, err := s.lockTaskControl(t, action)
-		if err != nil {
-			return out, err
+		const maxResumePlanningReconciles = 2
+		for attempt := 0; ; attempt++ {
+			retry, err := func() (bool, error) {
+				unlock, err := s.lockTaskControl(t, action)
+				if err != nil {
+					return false, err
+				}
+				released := false
+				release := func() {
+					if !released {
+						released = true
+						unlock()
+					}
+				}
+				defer release()
+				lifecycle := t.lifecycleSnapshot()
+				if isTerminalStatus(lifecycle.Status) {
+					return false, fmt.Errorf("a terminal task cannot resume planning")
+				}
+				if t.localPauseIncomplete {
+					return false, errLocalPauseIncomplete
+				}
+				if lifecycle.Paused || lifecycle.Status == "paused" {
+					return false, fmt.Errorf("task was paused meanwhile, resume it instead")
+				}
+				// Re-verify durable task state under concMu with a single bounded
+				// read before lifting the Engine pause or returning running/queued.
+				// Any mirroring or cleanup runs after releasing concMu so retry
+				// loops or process cleanup never stall unrelated tasks behind concMu.
+				var persisted db.PersistedTaskRunState
+				if t.Store != nil {
+					readCtx, cancelRead := context.WithTimeout(context.Background(), persistedTaskStateReadTimeout)
+					persisted, err = t.Store.PersistedTaskRunState(readCtx)
+					cancelRead()
+					if err != nil {
+						return false, fmt.Errorf("verify persisted task state: %w", err)
+					}
+					if persisted.Deleted {
+						return false, fmt.Errorf("task not found")
+					}
+					if isTerminalStatus(persisted.Status) {
+						release()
+						s.mirrorPersistedStop(t)
+						return false, fmt.Errorf("a terminal task cannot resume planning")
+					}
+					if persisted.Paused || persisted.Status == "paused" {
+						release()
+						s.mirrorPersistedStop(t)
+						return false, fmt.Errorf("task was paused meanwhile, resume it instead")
+					}
+					if !persisted.Runnable() && !persisted.Queued {
+						return false, fmt.Errorf("task status %q cannot resume planning", persisted.Status)
+					}
+					if persisted.Queued && !lifecycle.Queued {
+						release()
+						if attempt >= maxResumePlanningReconciles {
+							return false, fmt.Errorf("task queue state changed concurrently, retry")
+						}
+						if _, err := s.reconcilePersistedStateForResumePlanning(t); err != nil {
+							return false, err
+						}
+						return true, nil
+					}
+				}
+				// Serialize the final lifecycle/cleanup check and Engine.Resume
+				// with taskStateMu so a concurrent mirrorPersistedTaskState or
+				// terminal commit cannot install e.paused and have Resume(t) clear it.
+				s.m.taskStateMu.Lock()
+				lifecycle = t.lifecycleSnapshot()
+				pendingStop := t.mirroredStopCleanupOwed()
+				if isTerminalStatus(lifecycle.Status) {
+					s.m.taskStateMu.Unlock()
+					return false, fmt.Errorf("a terminal task cannot resume planning")
+				}
+				if lifecycle.Paused || lifecycle.Status == "paused" {
+					s.m.taskStateMu.Unlock()
+					return false, fmt.Errorf("task was paused meanwhile, resume it instead")
+				}
+				// A queued task keeps its Engine pause: it is the admission barrier,
+				// lifted when the task is dequeued.
+				out.Queued = lifecycle.Queued || t.pendingQueueMode != "" || persisted.Queued
+				if !out.Queued {
+					if pendingStop {
+						s.m.taskStateMu.Unlock()
+						return false, fmt.Errorf("task was paused meanwhile, resume it instead")
+					}
+					s.engine.Resume(t)
+				}
+				s.m.taskStateMu.Unlock()
+				s.engine.ResumePlanning(t)
+				out.Status = map[bool]string{true: "queued", false: "running"}[out.Queued]
+				return false, nil
+			}()
+			if err != nil {
+				return out, err
+			}
+			if !retry {
+				break
+			}
 		}
-		defer unlock()
-		lifecycle := t.lifecycleSnapshot()
-		if isTerminalStatus(lifecycle.Status) {
-			return out, fmt.Errorf("a terminal task cannot resume planning")
-		}
-		if t.localPauseIncomplete {
-			return out, errLocalPauseIncomplete
-		}
-		if lifecycle.Paused {
-			return out, fmt.Errorf("task was paused meanwhile, resume it instead")
-		}
-		// A queued task keeps its Engine pause: it is the admission barrier,
-		// lifted when the task is dequeued.
-		if !lifecycle.Queued {
-			s.engine.Resume(t)
-		}
-		s.engine.ResumePlanning(t)
-		out.Queued = lifecycle.Queued
-		out.Status = map[bool]string{true: "queued", false: "running"}[lifecycle.Queued]
 	default:
 		return out, fmt.Errorf("action must be pause|resume|resume_planning")
 	}
@@ -348,8 +451,71 @@ func (s *Server) cleanupMirroredStop(ctx context.Context, t *Task, pause bool, c
 	unlock, ok := lockMutexCtx(ctx, &s.concMu)
 	if ok {
 		defer unlock()
+		// A failed queue write can discover a newer persisted stop. The
+		// held execution already has a confirmed stop and cannot restart
+		// before admission. A separate chat would still need cleanup.
+		if s.engine.sandboxMode == sandbox.ModeRequired && t.pendingQueueMode != "" && !t.localPauseIncomplete &&
+			token != 0 && t.mirroredStopCleanupPending.Load() == token && !s.isTaskChatBusy(t.ID) {
+			t.pendingQueueMode = ""
+			t.dischargeMirroredStopCleanup(token)
+			if pause {
+				s.clearPausedSandboxSeen(t.ID)
+			}
+			return
+		}
 	}
 	s.cleanupMirroredStopLocked(t, pause, chatTurn, token)
+}
+
+// persistedStopUnseen reports whether the persisted task row carries a stop
+// (pause, terminal status, or queue hold) that the in-memory lifecycle does
+// not yet reflect. A persisted queue hold already mirrored in memory is not
+// treated as unseen so legitimately queued tasks skip redundant stop cleanup.
+func persistedStopUnseen(persisted db.PersistedTaskRunState, lifecycle taskLifecycleState) bool {
+	if (persisted.Paused || persisted.Status == "paused") &&
+		(!lifecycle.Paused || (persisted.Status == "paused" && lifecycle.Status != "paused")) {
+		return true
+	}
+	if isTerminalStatus(persisted.Status) && lifecycle.Status != persisted.Status {
+		return true
+	}
+	return persisted.Queued && !lifecycle.Queued
+}
+
+// reconcilePersistedStateForResumePlanning reads the durable task row outside
+// concMu and mirrors any unseen stop into memory, failing closed on read
+// errors, deleted rows, or unexpected non-runnable statuses.
+func (s *Server) reconcilePersistedStateForResumePlanning(t *Task) (db.PersistedTaskRunState, error) {
+	if t.Store == nil {
+		return db.PersistedTaskRunState{}, nil
+	}
+	readCtx, cancelRead := context.WithTimeout(context.Background(), persistedTaskStateReadTimeout)
+	persisted, err := t.Store.PersistedTaskRunState(readCtx)
+	cancelRead()
+	if err != nil {
+		return persisted, fmt.Errorf("verify persisted task state: %w", err)
+	}
+	if persisted.Deleted {
+		return persisted, fmt.Errorf("task not found")
+	}
+	lifecycle := t.lifecycleSnapshot()
+	if persistedStopUnseen(persisted, lifecycle) {
+		mirrored, err := s.engine.mirrorPersistedTaskState(context.Background(), t)
+		if err != nil {
+			return persisted, fmt.Errorf("mirror persisted task state: %w", err)
+		}
+		if mirrored.applied && mirrored.cleanup {
+			s.cleanupMirroredStop(context.Background(), t, mirrored.pause, mirrored.chatTurn, mirrored.token)
+		}
+		persisted = mirrored.persisted
+		if persisted.Deleted {
+			return persisted, fmt.Errorf("task not found")
+		}
+	}
+	if !persisted.Runnable() && !persisted.Queued && !persisted.Paused && persisted.Status != "paused" && !isTerminalStatus(persisted.Status) {
+		return persisted, fmt.Errorf("task status %q cannot resume planning", persisted.Status)
+	}
+	return persisted, nil
 }
 
 // mirrorPersistedStop reconciles a persisted stop memory has not seen,
@@ -397,10 +563,13 @@ func (s *Server) cleanupMirroredStopLocked(t *Task, pause bool, chatTurn, token 
 		return
 	}
 	if err := s.engine.pause(t.ID, agent.AbortPersistedStop); err != nil {
-		// Keep the pending marker: the slot stays occupied while
-		// predecessor processes may still be alive, and the operator
-		// Pause retry that finishes the cleanup clears it.
+		// Transfer this callback's reservation to the retry path under
+		// concMu. A later mirror must keep its own cleanup token.
 		t.localPauseIncomplete = true
+		if s.engine.sandboxMode == sandbox.ModeRequired {
+			t.sandboxParkPending = true
+			t.dischargeMirroredStopCleanup(token)
+		}
 	} else {
 		t.dischargeMirroredStopCleanup(token)
 		if !lifecycle.Queued {
@@ -491,7 +660,7 @@ func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid int64, act
 		//   soft (default, soft delete): the intent moves to state='deleted', the deletion
 		//     reason goes into the delete_reason field; the intent node and all outputs/lineage are kept, and no extra fact is hung on the graph.
 		//   hard (hard delete): physically deletes the intent and the exclusive descendants "supported only by it" (cascading to leaves),
-		//     avoiding orphaned data; shared nodes, goals, and the task root fact are kept.
+		//     avoiding orphaned data; shared nodes, goals, registered tunnels, and the task root fact are kept.
 		// Both modes use the cancelled trigger to inform the planner (intent content + deletion reason) so it can replan accordingly.
 		if node.State != "running" && node.State != "paused" && node.State != "open" {
 			return out, fmt.Errorf("only open/running/paused intents can be deleted")

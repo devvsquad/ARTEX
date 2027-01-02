@@ -631,10 +631,22 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			"value: for company pass the company name or id (the company must already exist); for root_domain/subdomain pass a domain; for ip/cidr pass an IP or range; for icp/keyword pass an ICP number or company keyword; for app pass the Android package id (e.g. com.example.app).\n"+
 			"Always give reason explaining the basis (auditable). Use the entries array for multiple entries.",
 		obj(map[string]any{
-			"entries": map[string]any{"type": "array", "description": "batch: [{kind, value}]. kind ∈ company/root_domain/subdomain/ip/cidr/icp/keyword/app.", "items": map[string]any{"type": "object"}},
-			"kind":    str("[single] company / root_domain / subdomain / ip / cidr / icp / keyword / app"),
-			"value":   str("[single] company name or id / domain / IP / CIDR / ICP / keyword / Android package id"),
-			"reason":  str("basis for adding (for audit); required"),
+			"entries": map[string]any{
+				"type":        "array",
+				"description": "batch: [{kind, value, port?}]. kind ∈ company/root_domain/subdomain/ip/cidr/icp/keyword/app; optional port (1..65535) for network kinds.",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"kind":  str("company / root_domain / subdomain / ip / cidr / icp / keyword / app"),
+						"value": str("company name or id / domain / IP / CIDR / ICP / keyword / Android package id"),
+						"port":  map[string]any{"type": "integer", "minimum": 1, "maximum": 65535, "description": "optional exact TCP port (1..65535) for host/IP/CIDR kinds"},
+					},
+				},
+			},
+			"kind":   str("[single] company / root_domain / subdomain / ip / cidr / icp / keyword / app"),
+			"value":  str("[single] company name or id / domain / IP / CIDR / ICP / keyword / Android package id"),
+			"port":   map[string]any{"type": "integer", "minimum": 1, "maximum": 65535, "description": "[single] optional exact TCP port (1..65535) for host/IP/CIDR kinds"},
+			"reason": str("basis for adding (for audit); required"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.as == nil {
@@ -646,13 +658,16 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			type scopeEntry struct {
 				Kind  string `json:"kind"`
 				Value string `json:"value"`
+				Port  int    `json:"port,omitempty"`
 			}
 			var a struct {
 				Entries    []scopeEntry `json:"entries"`
 				scopeEntry              // single mode
 				Reason     string       `json:"reason"`
 			}
-			_ = json.Unmarshal(in, &a)
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf("invalid add_task_scope arguments: " + err.Error()), nil
+			}
 			items := a.Entries
 			if len(items) == 0 {
 				items = []scopeEntry{a.scopeEntry}
@@ -689,15 +704,19 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 						}
 					}
 				}
-				ts, err := t.as.AddAgentScope(t.taskID, kind, e.Value, a.Reason, "agent")
+				ts, err := t.as.AddAgentScopeWithPort(t.taskID, kind, e.Value, e.Port, a.Reason, "agent")
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
 					continue
 				}
-				added = append(added, map[string]any{
+				row := map[string]any{
 					"kind": ts.Kind, "domain": ts.Domain, "net": ts.Net, "value": ts.Value,
 					"company_id": ts.CompanyID, "source": ts.Source, "reason": ts.Reason, "expanded": ts.Expanded,
-				})
+				}
+				if ts.Port > 0 {
+					row["port"] = ts.Port
+				}
+				added = append(added, row)
 			}
 			out := map[string]any{"added": added}
 			if len(errs) > 0 {
@@ -883,9 +902,12 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// Android APK static surface JSON: app asset, scoped hosts, intel facts
 		// and declared-app frontier candidates.
 		t.ingestAndroidSurface(),
+		// Metadata of a compiled program: facts, in-scope addresses, a few cells.
+		t.ingestBinarySurface(),
 		// Grey-box web source surface JSON/dir: scoped target_host check, framed
 		// source_surface fact, and canonical coverage frontier candidates.
 		t.ingestSourceSurface(),
+		codeSymbols(t), codeCallgraph(t), codeTaintSlice(t), codeAuthMatrix(t), gitDiffSurface(t),
 		// Task credentials (#3): reuse user-declared test accounts, record
 		// self-registered ones so they are not forgotten.
 		t.saveTaskCredential(), t.listTaskCredentials(),
@@ -904,6 +926,8 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// node_detail: once a worker has an intent_id/node id, it can look up that node's
 		// full detail (pairs with the review above).
 		t.nodeDetail(),
+		// exports of cloud accounts and Kubernetes clusters, analysed in code (cloud_tools.go).
+		t.ingestCloudSurface(), t.cloudAttackPaths(),
 		// knowledge_lookup: cite a stable ATT&CK/WSTG/CWE id when reporting a
 		// finding or a fact, or look up a test while executing an intent.
 		t.knowledgeLookup(),
@@ -911,10 +935,15 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// cve_search: NVD keyword/CPE search feeding CVE-driven exploitation
 		// (nuclei_exec with -id, sqlmap_exec on the matched endpoint).
 		t.cveSearch(),
+		t.ingestOpenAPISurface(),
 		// lease_status: check live per-host mutation leases before hitting lease conflicts.
 		t.leaseStatus(),
 		t.waitForLease(),
 		t.taskBriefTool(),
+		// the tunnels of the task into networks without a direct route (pivot_tools.go).
+		t.registerPivot(), t.listPivots(), t.removePivot(),
+		// exports of an Active Directory, analysed in code (ad_tools.go).
+		t.ingestADSurface(), t.adAttackPaths(),
 		// py_exec: a Python interpreter that keeps its state between calls (py_exec.go).
 		t.pyExec(),
 		// Sandbox exploitation executors (sqlmap_exec.go, nuclei_exec.go): run the
@@ -923,10 +952,10 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.sqlmapExec(),
 		t.nucleiExec(),
 		// Decepticon-ported web exploitation suite (Apache-2.0, see the file
-		// headers): JWT attacks, GraphQL recon, OAuth flow audit, cookie
-		// analysis, and the SSRF→cloud-metadata catalogue.
+		// headers): JWT attacks, OAuth flow audit, cookie analysis, and the
+		// SSRF→cloud-metadata catalogue. GraphQL probing ships natively as
+		// verify_graphql (probe_graphql.go).
 		t.jwtToolkit(),
-		t.graphqlProbe(),
 		t.oauthAnalyze(),
 		t.cookieAnalyze(),
 		t.metadataEndpointsTool(),
@@ -935,12 +964,9 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// maps an LLM chatbot's layers (llm-sql-bot skill in code form).
 		t.readOracle(),
 		t.llmProbe(),
-		// Active Directory read-only collection wrappers (ad_tools.go): the CLIs
-		// live in the worker-kali image; the tools bound argv, gate the DC and
-		// capture structured evidence. Mutating AD techniques stay manual.
-		t.adcsEnum(),
-		t.kerberosRoast(),
-		t.bloodhoundCollect(),
+		// Active Directory intake ships upstream as ingest_ad_surface +
+		// ad_attack_paths (ad_tools.go) — the earlier adcs/kerberos/bloodhound
+		// wrappers were superseded by that richer implementation.
 		// The following tools are still [not given] to workers, reserved for
 		// planner/main (reading context, cross-work retrospection are planning duties; a
 		// worker only executes and writes back its single intent):

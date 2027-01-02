@@ -21,6 +21,7 @@ const executeExtraTool = "ExecuteExtraTool"
 // that is not listed here is scanned, so a tool added later is gated by default.
 var noTargetTools = strSet(
 	"dnslog",
+	"oob_probe", "oob_check",
 	"web_search",
 	"network_access", // explicit intent/approval request; never performs a connection
 	"path_access",    // filesystem grant request; the path is not a network target
@@ -34,12 +35,17 @@ var noTargetTools = strSet(
 	"set_goals", "set_constraints", "list_goals", "prove_goal", "goal_met",
 	"insert_assets", "add_company_scope", "add_task_scope", "list_assets",
 	"list_untested_assets", "list_companies", "report_finding", "record_fact",
+	// exports of cloud accounts and clusters are read from files, and nothing is sent
+	"ingest_cloud_surface", "cloud_attack_paths",
 	"save_task_credential", "list_task_credentials", "ingest_bbot", "ingest_scan_output", "ingest_android_surface", "ingest_source_surface", "record_coverage",
+	"ingest_binary_surface",
 	// taxonomy lookup: the input is an id or a keyword, never a connection
 	"knowledge_lookup",
 	"cve_lookup",
 	// CVE search: the input is search terms (keyword/CPE/severity), never a target
 	"cve_search",
+	// reads a saved or recorded API description: target_url says what it is about, nothing is sent
+	"ingest_openapi_surface",
 	// Decepticon-ported offline tools: the input is tokens/cookies/URLs to
 	// ANALYZE, never a connection; metadata_endpoints takes a provider name.
 	"jwt_toolkit", "cookie_analyze", "oauth_analyze", "metadata_endpoints",
@@ -50,19 +56,33 @@ var noTargetTools = strSet(
 	"update_finding_report", "get_finding_traffic", "bind_finding_traffic",
 	"get_finding_retest_context", "record_finding_retest_result",
 	"set_finding_status",
+	// the tunnel registry: the ranges behind a tunnel are described, and nothing is
+	// sent there. The egress proxy checks each later connection.
+	"register_pivot", "list_pivots", "remove_pivot",
+	// exports of a directory are read from files, and nothing is sent
+	"ingest_ad_surface", "ad_attack_paths",
 	"delete_assets_by_host", "create_skill", "update_skill_file",
 	// local static analysis: inputs are paths, job ids and filters, never a connection
 	"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions",
 	"ghidra_decompile", "ghidra_strings", "ghidra_attack_surface",
 	"ghidra_summary", "ghidra_imports", "ghidra_xrefs", "ghidra_jobs", "ghidra_cancel",
+	// source trees and git repositories in the working directory: only files are read
+	"code_symbols", "code_callgraph", "code_taint_slice", "code_auth_matrix", "git_diff_surface",
 	// the operator runs the command, not the platform
 	"ask_operator",
 	// noa context compaction: the input is a summary of the block, and the hosts
 	// it mentions are the ones the task already worked with, not a request.
 	"Compress",
 	// recorded traffic
-	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "diff_identity", "traffic_surface", "traffic_object_flow", "traffic_blind_diff", "traffic_ai_surface", "traffic_signals",
+	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "diff_identity", "traffic_surface", "traffic_object_flow", "traffic_blind_diff", "traffic_ai_surface", "traffic_signals", "traffic_state_twin",
 )
+
+// IsNoTargetTool reports whether name is a built-in tool whose input never
+// names a network target (file, session, coordination, inspection, or platform
+// record tools).
+func IsNoTargetTool(name string) bool {
+	return noTargetTools[name]
+}
 
 // ExtractTargets returns the network targets a tool call declares in its
 // input, normalised and without duplicates, in order of appearance.
@@ -392,6 +412,9 @@ func (l *targetList) scanWithDepth(s string, depth int, fromCommand bool) {
 					// A host that is not a name ($HOST, a glob) is what the shell or the
 					// client will make of it, which the gate cannot read.
 					if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || extractableURLHostname(t.Host)) && !appSchemeLabel(scheme, t) {
+						if namespaceHosts[t.Host] && namespaceURLIsData(s, m[0]) {
+							continue
+						}
 						l.add(t)
 						found = true
 					}
@@ -847,6 +870,82 @@ func (l *targetList) scanIntent(full, authority, rest string, depth int) bool {
 		}
 	}
 	return authorityFound
+}
+
+// shellCommentBefore reports whether the line up to end has an unquoted shell
+// comment marker. A comment can follow a command on the same line as well as
+// start the line; either way the XML-looking text after it is data. Quote
+// state accumulates over the whole string instead of resetting at each line
+// start, so a quote opened on an earlier line still applies to the final
+// line: a closing quote at the start of the comment line is not read as a new
+// opening quote, which would otherwise hide a comment that follows a
+// multi-line quoted string.
+func shellCommentBefore(s string) bool {
+	lineStart := strings.LastIndexByte(s, '\n') + 1
+	inSingle, inDouble := false, false
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\\' && !inSingle:
+			i++
+		case c == '\'' && !inDouble:
+			inSingle = !inSingle
+		case c == '"' && !inSingle:
+			inDouble = !inDouble
+		case c == '#' && !inSingle && !inDouble && i >= lineStart &&
+			(i == lineStart || s[i-1] == ' ' || s[i-1] == '\t' || strings.ContainsRune(";|&()", rune(s[i-1]))):
+			return true
+		}
+	}
+	return false
+}
+
+// namespaceURLIsData reports whether the URL at s[start:] is an XML namespace
+// declaration value in a payload (xmlns="...", xmlns:prefix="...",
+// xsi:schemaLocation="..."). The host name alone is not enough: an explicit
+// request to the same host is a real destination and stays a target.
+func namespaceURLIsData(s string, start int) bool {
+	if start <= 0 || start > len(s) {
+		return false
+	}
+	prefix := s[:start]
+	lt := strings.LastIndexByte(prefix, '<')
+	if lt < 0 || start-lt > 256 {
+		return false
+	}
+	if shellCommentBefore(prefix[:lt]) {
+		// A shell comment is not XML data; the next line's curl is a real
+		// command, so its destination must stay subject to target policy.
+		return false
+	}
+	attr := strings.TrimSpace(prefix[lt+1:])
+	attr = strings.TrimRight(attr, " \t\r\n\\")
+	eq := strings.LastIndexByte(attr, '=')
+	if eq < 0 {
+		return false
+	}
+	name := strings.ToLower(strings.TrimSpace(attr[:eq]))
+	if i := strings.LastIndexAny(name, " \t\r\n"); i >= 0 {
+		name = name[i+1:]
+	}
+	schemaLocation := name == "xsi:schemalocation" || name == "schemalocation"
+	if !strings.HasPrefix(name, "xmlns") && !schemaLocation &&
+		name != "nonamespaceschemalocation" {
+		return false
+	}
+	tail := strings.TrimSpace(attr[eq+1:])
+	opened := strings.TrimLeft(tail, "\\")
+	if !strings.HasPrefix(opened, "\"") && !strings.HasPrefix(opened, "'") {
+		// An unquoted xmlns/schemaLocation is attribute text that ran into a
+		// later command line; it is not a namespace declaration value.
+		return false
+	}
+	opened = opened[1:]
+	if schemaLocation {
+		// xsi:schemaLocation holds namespace/location pairs; the URL can follow
+		// another URI token. It is still one quoted attribute value.
+		return !strings.ContainsAny(opened, "\"'")
+	}
+	return opened == ""
 }
 
 // validURIScheme reports whether s conforms to RFC 3986 scheme syntax:

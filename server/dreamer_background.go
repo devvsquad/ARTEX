@@ -143,7 +143,7 @@ func dreamerCanonEOL(s string) string {
 // any trailing prefix of a stored credential split by the SQL read boundary is
 // also masked in the same span-merging pass so no lines or fragments survive
 // code omission or line trimming.
-func dreamerMaskSecrets(text string, secrets []string, truncated bool) string {
+func dreamerMaskSecrets(text string, secrets []db.TaskSecret, truncated bool) string {
 	norm := dreamerCanonEOL(text)
 	if len(secrets) == 0 || norm == "" {
 		return norm
@@ -153,22 +153,26 @@ func dreamerMaskSecrets(text string, secrets []string, truncated bool) string {
 	if truncated && strings.HasSuffix(norm, "\r") {
 		trailingCRNorm = strings.TrimRight(norm, "\r") + "\n"
 	}
-	for _, raw := range secrets {
-		s := dreamerCanonEOL(raw)
+	lower := db.LowerHex(norm)
+	for _, secret := range secrets {
+		s, in := dreamerCanonEOL(secret.Value), norm
 		if s == "" {
 			continue
 		}
+		if secret.AnyCase() {
+			in = lower
+		}
 		for from := 0; ; {
-			i := strings.Index(norm[from:], s)
+			i := strings.Index(in[from:], s)
 			if i < 0 {
 				break
 			}
-			spans = append(spans, [2]int{from + i, from + i + len(s)})
+			spans = append(spans, [2]int{secret.MaskFrom(in, from+i), from + i + len(s)})
 			from += i + 1
 		}
 		if truncated {
-			if k := dreamerSecretPrefixSuffixLen(s, norm); k > 0 {
-				spans = append(spans, [2]int{len(norm) - k, len(norm)})
+			if k := dreamerSecretPrefixSuffixLen(s, in); k > 0 {
+				spans = append(spans, [2]int{secret.MaskFrom(in, len(norm)-k), len(norm)})
 			}
 			if trailingCRNorm != "" {
 				if strings.HasSuffix(trailingCRNorm, s) {
@@ -200,7 +204,7 @@ func dreamerMaskSecrets(text string, secrets []string, truncated bool) string {
 // left(..., dreamerReadRunes+1), masking complete stored secrets and any partial
 // secret prefix split at the read boundary before code omission, marker
 // neutralisation, and trailing-line/tail trimming.
-func dreamerProjectActivityText(detail string, secrets []string) string {
+func dreamerProjectActivityText(detail string, secrets []db.TaskSecret) string {
 	truncated := utf8.RuneCountInString(detail) > dreamerReadRunes
 	text := dreamerMaskSecrets(detail, secrets, truncated)
 	text = agent.NeutraliseDataMarker(chatbridge.SafeText(text, secrets, 0))
@@ -217,17 +221,19 @@ func dreamerProjectActivityText(detail string, secrets []string) string {
 // profile output cap is kept. For OpenAI Chat Completions profiles that
 // configure reasoning effort (or disable thinking) without explicitly enabling
 // thinking, this pass requests thinking disabled and clears reasoning effort so
-// hidden reasoning cannot consume the JSON answer's budget. The bool reports
-// whether this pass newly added the thinking field (the caller can fall back to
-// the profile's original settings when a gateway rejects that field). A profile
-// that already disables thinking does not need the compatibility fallback.
+// hidden reasoning cannot consume the JSON answer's budget. The same applies to
+// a DeepSeek API profile that leaves both settings unset, because that API
+// thinks by default. The bool reports whether this pass newly added the thinking
+// field (the caller can fall back to the profile's original settings when a
+// gateway rejects that field). A profile that already disables thinking does not
+// need the compatibility fallback.
 func dreamerRequestConfig(cfg agent.Config) (agent.Config, bool) {
 	if cfg.MaxTokens < dreamerMinOutputTokens {
 		cfg.MaxTokens = dreamerMinOutputTokens
 	}
 	thinkingAdded := false
 	if cfg.Format == llm.FormatOpenAI && cfg.ThinkingType != "enabled" &&
-		(cfg.ReasoningEffort != "" || cfg.ThinkingType == "disabled") {
+		(cfg.ReasoningEffort != "" || cfg.ThinkingType == "disabled" || dreamerThinksByDefault(cfg)) {
 		thinkingAdded = cfg.ThinkingType != "disabled"
 		cfg.ThinkingType = "disabled"
 		cfg.ReasoningEffort = ""
@@ -235,18 +241,100 @@ func dreamerRequestConfig(cfg agent.Config) (agent.Config, bool) {
 	return cfg, thinkingAdded
 }
 
-var dreamerThinkingFieldRejectionRE = regexp.MustCompile(`(?i)(?:(?:unknown|unexpected|unsupported|unrecognized|invalid|extra|no\s+such|bad)\s+(?:(?:request|input|body|json|api|extra|top[- ]level)\s+)*(?:(?:keyword\s+)?(?:field|parameter|param|property|key|argument|option|member|value))?s?\s*(?:name\s*)?[:=]?\s*['"\x60]?thinking(?:\.type)?['"\x60]?(?:$|[^a-z0-9_-])|(?:^|[^a-z0-9_-])['"\x60]?thinking(?:\.type)?['"\x60]?(?:\s*[:=]\s*[^;.,\n]{0,80}?)?\s+(?:is\s+|are\s+|was\s+)?(?:not\s+supported|not\s+allowed|not\s+permitted|unsupported|invalid|unknown|unexpected|unrecognized|disallowed|not\s+recognized))`)
+// dreamerThinksByDefault reports whether an OpenAI Chat Completions profile
+// without thinking settings still gets hidden reasoning. DeepSeek models enable
+// thinking by default on both api.deepseek.com and OpenAI-compatible gateways
+// (Fireworks, LiteLLM, etc.) and count it against max_tokens. Gateways that
+// reject the optional thinking field fall back via dreamerThinkingFieldRejected.
+func dreamerThinksByDefault(cfg agent.Config) bool {
+	if cfg.ThinkingType != "" {
+		return false
+	}
+	model := strings.ToLower(strings.TrimSpace(cfg.Model))
+	if i := strings.LastIndexByte(model, '/'); i >= 0 {
+		model = model[i+1:]
+	}
+	return strings.HasPrefix(model, "deepseek-")
+}
+
+var dreamerThinkingFieldRejectionRE = regexp.MustCompile(`(?i)(?:(?:unknown|unexpected|unsupported|unrecognized|invalid|extra|no\s+such|bad)\s+(?:(?:request|input|body|json|api|extra|top[- ]level)\s+)*(?:(?:keyword\s+)?(?:field|parameter|param|property|key|argument|option|member|value))?s?\s*(?:(?:name|supplied|provided|received|given|found)\s*)?[:=]?\s*['"\x60]?thinking(?:\.type)?['"\x60]?(?:$|[^a-z0-9_-])|(?:^|[^a-z0-9_-])['"\x60]?thinking(?:\.type)?['"\x60]?(?:\s*[:=]\s*[^;.,\n]{0,80}?)?\s+(?:is\s+|are\s+|was\s+)?(?:not\s+supported|not\s+allowed|not\s+permitted|unsupported|invalid|unknown|unexpected|unrecognized|disallowed|not\s+recognized))`)
+
+var dreamerPydanticExtraReasonRE = regexp.MustCompile(`(?i)(?:extra_forbidden|value_error\.extra|extra\s+(?:inputs?|fields?)\s+(?:are\s+)?not\s+permitted|not\s+(?:supported|allowed|permitted))`)
+
+func dreamerPydanticLocIsThinking(loc []any) bool {
+	parts := make([]string, 0, len(loc))
+	for _, seg := range loc {
+		s, ok := seg.(string)
+		if !ok {
+			return false
+		}
+		parts = append(parts, strings.ToLower(s))
+	}
+	if len(parts) > 0 && parts[0] == "body" {
+		parts = parts[1:]
+	}
+	return len(parts) == 1 && parts[0] == "thinking" ||
+		len(parts) == 2 && parts[0] == "thinking" && parts[1] == "type"
+}
+
+func dreamerThinkingFieldPydanticRejected(text string) bool {
+	return dreamerThinkingFieldPydanticRejectedDepth(text, 0)
+}
+
+func dreamerThinkingFieldPydanticRejectedDepth(text string, depth int) bool {
+	if depth > 2 {
+		return false
+	}
+	type detailItem struct {
+		Type string `json:"type"`
+		Msg  string `json:"msg"`
+		Loc  []any  `json:"loc"`
+	}
+	for offset := 0; offset < len(text); {
+		rel := strings.IndexByte(text[offset:], '{')
+		if rel < 0 {
+			return false
+		}
+		start := offset + rel
+		var payload struct {
+			Detail  []detailItem `json:"detail"`
+			Message string       `json:"message"`
+			Error   any          `json:"error"`
+		}
+		if err := json.NewDecoder(strings.NewReader(text[start:])).Decode(&payload); err == nil {
+			for _, item := range payload.Detail {
+				if dreamerPydanticLocIsThinking(item.Loc) &&
+					(dreamerPydanticExtraReasonRE.MatchString(item.Type) || dreamerPydanticExtraReasonRE.MatchString(item.Msg)) {
+					return true
+				}
+			}
+			if payload.Message != "" && dreamerThinkingFieldPydanticRejectedDepth(payload.Message, depth+1) {
+				return true
+			}
+			if errStr, ok := payload.Error.(string); ok && errStr != "" && dreamerThinkingFieldPydanticRejectedDepth(errStr, depth+1) {
+				return true
+			}
+		}
+		offset = start + 1
+	}
+	return false
+}
 
 // dreamerThinkingFieldRejected reports whether a provider error looks like a
-// 400 rejecting the optional thinking field, so an unknown OpenAI-compatible
-// gateway can be retried with its profile's original request settings.
+// 400 or 422 rejecting the optional thinking field, so an unknown
+// OpenAI-compatible gateway can be retried with its profile's original request
+// settings.
 func dreamerThinkingFieldRejected(err error) bool {
 	if err == nil {
 		return false
 	}
-	text := err.Error()
-	text = strings.ReplaceAll(text, `\"`, `"`)
-	return llmpolicy.HTTPStatus(text) == 400 && dreamerThinkingFieldRejectionRE.MatchString(text)
+	raw := err.Error()
+	text := strings.ReplaceAll(raw, `\"`, `"`)
+	status := llmpolicy.HTTPStatus(text)
+	if status != 400 && status != 422 {
+		return false
+	}
+	return dreamerThinkingFieldRejectionRE.MatchString(text) || dreamerThinkingFieldPydanticRejected(raw)
 }
 
 func setDreamerClaimUsage(claim *db.DreamerClaim, usages ...llm.Usage) {
@@ -393,6 +481,11 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	code := "canceled"
+	noSources := false
+	diag := dreamerPassDiagnostic{started: time.Now()}
+	defer func() {
+		diag.logSummary(code, noSources)
+	}()
 	defer func() {
 		if code == "" {
 			return // Successful commits include usage.
@@ -400,7 +493,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		cleanup, done := context.WithTimeout(context.Background(), 3*time.Second)
 		defer done()
 		if err := s.m.pg.FinishDreamerAttempt(cleanup, claim, code); err != nil {
-			log.Printf("[dreamer] could not confirm usage for task %d (%s)", claim.TaskID, code)
+			log.Printf("[dreamer] could not confirm usage")
 		}
 	}()
 	profile, revision, err := s.m.pg.DreamerModel(ctx, claim.TaskID)
@@ -469,11 +562,23 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	for _, id := range processed {
 		next = max(next, id)
 	}
+	snapshotJSON, marshalErr := json.Marshal(snapshot.Sources)
+	if marshalErr == nil {
+		diag.snapshotBytes = len(snapshotJSON)
+	}
+	for _, source := range snapshot.Sources {
+		if source.Kind == "activity" {
+			diag.activitySources++
+		} else if source.Kind == "fact" {
+			diag.factSources++
+		}
+	}
 	if err != nil {
 		code = "source_error"
 		return
 	}
 	if len(snapshot.Sources) == 0 {
+		noSources = true
 		if ctx.Err() == nil && valid() {
 			code = dreamerCommitStatus(s.m.pg.PublishDreamerPass(ctx, claim, next, "", nil, nil))
 		}
@@ -486,11 +591,13 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 			code = "model_unavailable"
 			return
 		}
+		provider = s.llmLimits.Wrap(profile.ID, provider)
 	}
 	if ctx.Err() != nil || !valid() {
 		return
 	}
-	result, used, err := (agent.Dreamer{Enabled: true, Provider: provider, MaxTokens: cfg.MaxTokens}).Reflect(ctx, snapshot)
+	result, used, reflectDiag, err := (agent.Dreamer{Enabled: true, Provider: provider, MaxTokens: cfg.MaxTokens}).ReflectWithDiagnostics(ctx, snapshot)
+	diag.addAgentDiagnostics(reflectDiag)
 	setDreamerClaimUsage(&claim, used)
 	var completionErr *agent.DreamerCompletionError
 	if err != nil && override == nil && thinkingAdded && ctx.Err() == nil && valid() &&
@@ -504,12 +611,16 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		fallbackCfg.MaxTokens = cfg.MaxTokens
 		fallbackProvider, buildErr := s.guardModelConfig(fallbackCfg).NewProvider()
 		if buildErr == nil {
+			fallbackProvider = s.llmLimits.Wrap(profile.ID, fallbackProvider)
+			diag.fallbackUsed = true
 			var retryUsed llm.Usage
 			fallbackAttempts := max(agent.DreamerMaxAttempts-1, 1)
-			result, retryUsed, err = (agent.Dreamer{
+			var fallbackDiag agent.DreamerDiagnostics
+			result, retryUsed, fallbackDiag, err = (agent.Dreamer{
 				Enabled: true, Provider: fallbackProvider, MaxTokens: fallbackCfg.MaxTokens,
 				MaxAttempts: fallbackAttempts,
-			}).Reflect(ctx, snapshot)
+			}).ReflectWithDiagnostics(ctx, snapshot)
+			diag.addAgentDiagnostics(fallbackDiag)
 			setDreamerClaimUsage(&claim, used, retryUsed)
 		}
 	}
@@ -520,17 +631,24 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		code = "reflection_failed"
 		return
 	}
+	diag.proposals = len(result.Proposals)
 	payload, err := json.Marshal(result)
 	if err != nil {
+		diag.failure = "internal_error"
 		code = "reflection_failed"
 		return
 	}
-	input, _ := json.Marshal(snapshot.Sources)
+	input := snapshotJSON
+	if input == nil {
+		input, _ = json.Marshal(snapshot.Sources)
+	}
 	hash := sha256.Sum256(input)
 	writebacks := dreamerWritebacks(result)
-	code = dreamerCommitStatus(s.m.pg.PublishDreamerPass(ctx, claim, next, hex.EncodeToString(hash[:]), payload, writebacks))
+	published, pubErr := s.m.pg.PublishDreamerPassResult(ctx, claim, next, hex.EncodeToString(hash[:]), payload, writebacks)
+	diag.batchInserted = published.Inserted
+	code = dreamerCommitStatus(published.Committed, pubErr)
 	if code == "" && slices.ContainsFunc(writebacks, func(wb db.DreamerWriteback) bool { return wb.Kind == db.KindIntent && wb.NodeID > 0 }) {
-		t.Notify()
+		t.nudge() // the new intents need a worker; what else was written decides on a round
 	}
 }
 
@@ -599,7 +717,7 @@ AND (
         WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{1,18}$' THEN (f.payload->>'provenance_activity_id')::bigint
         WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{19}$' AND f.payload->>'provenance_activity_id' <= '9223372036854775807' THEN (f.payload->>'provenance_activity_id')::bigint
       END OFFSET 0) pa
-    WHERE pa.exploration_id=f.exploration_id AND ` + db.DreamerEligibleActivitySQL("pa") + `)
+    WHERE pa.exploration_id=f.exploration_id AND ` + db.DreamerEligibleActivityByIDSQL("pa") + `)
 )
 ORDER BY newest.id DESC LIMIT 20`
 
@@ -619,11 +737,9 @@ func (s *Server) dreamerSnapshot(ctx context.Context, t *Task) (agent.DreamerSna
 	if err != nil {
 		return out, nil, err
 	}
-	secrets := []string{}
+	secrets := []db.TaskSecret{}
 	for _, c := range creds {
-		if c.Password != "" {
-			secrets = append(secrets, c.Password)
-		}
+		secrets = append(secrets, c.SecretValues()...)
 	}
 	// Cut only the result of clean: a cut before the masking could leave a part of
 	// a secret, and one before the neutralising could grow beyond the limits.

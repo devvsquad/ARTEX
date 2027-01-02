@@ -65,7 +65,7 @@ func cookieTryJWT(value string) (map[string]any, bool) {
 	}
 	parts := strings.Split(value, ".")
 	decode := func(seg string) (map[string]any, bool) {
-		b, err := jwtB64Decode(seg)
+		b, err := jwtToolkitB64Decode(seg)
 		if err != nil {
 			return nil, false
 		}
@@ -88,7 +88,7 @@ func cookieTryB64JSON(value string) (any, bool) {
 	if !cookieB64Pattern.MatchString(value) {
 		return nil, false
 	}
-	b, err := jwtB64Decode(strings.TrimRight(value, "="))
+	b, err := jwtToolkitB64Decode(strings.TrimRight(value, "="))
 	if err != nil {
 		return nil, false
 	}

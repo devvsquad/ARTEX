@@ -4,8 +4,7 @@ services:
   # Docker requires volume subpaths to exist before the runner can mount them.
   # Reuse the base file's pinned postgres image for this one-shot, networkless setup.
   artex-data-init:
-    container_name: artex-data-init
-    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     entrypoint: ["/bin/sh", "-c"]
     command: ["mkdir -p /data/tasks /data/egress-audit"]
     user: "0:0"

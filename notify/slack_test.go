@@ -32,6 +32,7 @@ func slackTestURL(t *testing.T, srv *httptest.Server) string {
 }
 
 func TestSlackValidate(t *testing.T) {
+	t.Parallel()
 	ok := []string{
 		"https://hooks.slack.com/services/T000/B000/XXXX",
 		"https://hooks.slack-gov.com/services/T000/B000/XXXX",
@@ -51,6 +52,9 @@ func TestSlackValidate(t *testing.T) {
 		"https://hooks.slack.com/other/T000/XXXX",
 		"https://user@hooks.slack.com/services/T000/B000/XXXX",
 		"https://hooks.slack.com/services/T0 00/B000/XXXX", // inner whitespace from a broken paste
+		"https://hooks.slack.com/services/T000/B000/XXXX#",
+		"https://hooks.slack.com/services/T000/B000/XXXX#frag",
+		"https://hooks.slack.com/services/T000/B000/XXXX?",
 		"not a url XXXX",
 	}
 	for _, u := range bad {
@@ -66,6 +70,7 @@ func TestSlackValidate(t *testing.T) {
 }
 
 func TestSlackDeclaresWebhookAsSecretAndDestination(t *testing.T) {
+	t.Parallel()
 	c := slackChannel{}
 	if got := c.SecretKeys(); len(got) != 1 || got[0] != "webhook" {
 		t.Fatalf("SecretKeys = %v, want [webhook]", got)
@@ -160,6 +165,7 @@ func TestSlackKeepsPlainMentionsAsText(t *testing.T) {
 }
 
 func TestSlackDigestPacksWithinLimit(t *testing.T) {
+	t.Parallel()
 	m := batchMsg(300)
 	for i := range m.Items {
 		m.Items[i].Name = "vuln🙂" + itoa(i)
@@ -213,6 +219,7 @@ func TestSlackErrorClassification(t *testing.T) {
 }
 
 func TestSlackKeepsUntrustedFieldsOnOneLine(t *testing.T) {
+	t.Parallel()
 	single := Message{Items: []Item{{
 		Severity:  "high",
 		Name:      "title",
@@ -234,6 +241,7 @@ func TestSlackKeepsUntrustedFieldsOnOneLine(t *testing.T) {
 }
 
 func TestSlackTruncationKeepsEntitiesAndLinks(t *testing.T) {
+	t.Parallel()
 	// A summary limit of 0 means "no limit", so the final cut is the only
 	// guard. The body is all entities: a naive rune cut splits one.
 	m := singleMsg()
@@ -253,6 +261,7 @@ func TestSlackTruncationKeepsEntitiesAndLinks(t *testing.T) {
 }
 
 func TestSlackOmitsOversizedLink(t *testing.T) {
+	t.Parallel()
 	// Cover both a link that crowds out the header budget and one longer than
 	// the full message limit (which would otherwise pass a non-positive budget
 	// to TruncateHTML and leave the body untrimmed).
@@ -280,6 +289,7 @@ func TestSlackOmitsOversizedLink(t *testing.T) {
 }
 
 func TestSlackValidateRequiresTheWebhookShape(t *testing.T) {
+	t.Parallel()
 	bad := []string{
 		"https://hooks.slack.com:8443/services/T000/B000/XXXX", // explicit port
 		"https://hooks.slack.com/services/T000/B000/XXXX?x=1",  // query

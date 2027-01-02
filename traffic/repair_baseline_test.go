@@ -12,6 +12,7 @@ import (
 )
 
 func TestRepairBaseline(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	ctx := context.Background()
 	ids := map[string]string{}
@@ -206,6 +207,7 @@ func TestRepairBaseline(t *testing.T) {
 }
 
 func TestLoginHelpers(t *testing.T) {
+	t.Parallel()
 	to := func(status int, target string) AccessAnswer {
 		return answer(status, "", HARHeader{"Location", target})
 	}
@@ -258,6 +260,7 @@ func sentText(values []SentValue) string {
 }
 
 func TestSentValues(t *testing.T) {
+	t.Parallel()
 	jwt := accessJWT("alice", "c2ln")
 	const form = "application/x-www-form-urlencoded"
 	for _, c := range []struct {
@@ -276,6 +279,9 @@ func TestSentValues(t *testing.T) {
 		{"one in JSON", "https://a.test/", "application/json", `{"code":"c1"}`, nil, "json:code=c1!"},
 		{"user info", "https://bob:pw123@a.test/", "", "", nil, "url:userinfo=pw123!"},
 		{"a credential in a URL", "https://a.test/?next=https%3A%2F%2Fa.test%2F%3Fapi_key%3Dk123%26x%3D1", "", "", nil, "query:next=https://a.test/?api_key=k123&x=1 query:api_key=k123!"},
+		{"repeated credentials in a URL", "https://a.test/?next=https%3A%2F%2Fa.test%2F%3Ftoken%3Dt1%26token%3Dt2%26code%3Dc1", "", "", nil, "query:next=https://a.test/?token=t1&token=t2&code=c1 query:token=t1! query:token=t2! query:code=c1!"},
+		{"a JWT in a repeated nested URL param", "https://a.test/?next=https%3A%2F%2Fa.test%2F%3Fq%3D1%26q%3D" + strings.ReplaceAll(jwt, ".", "%252E"), "", "", nil, "query:next=https://a.test/?q=1&q=" + strings.ReplaceAll(jwt, ".", "%2E") + " query:q=" + jwt + "!"},
+		{"nested URL credential with semicolon or literal percent", "https://a.test/?next=https%3A%2F%2Fa.test%2F%3Fcode%3D100%25secret%26ticket%3Dt1%3Bfoo%3D1", "", "", nil, "query:next=https://a.test/?code=100%secret&ticket=t1;foo=1 query:code=100%secret! query:ticket=t1;foo=1!"},
 		{"form", "https://a.test/", form, "a=1%2B&password=p", nil, "form:a=1+ form:password=p!"},
 		{"form without a type", "https://a.test/", "", "a=1", nil, "form:a=1"},
 		{"bad encoding", "https://a.test/", form, "a=%zz", nil, "form:a=%zz"},
@@ -336,6 +342,7 @@ func TestSentValues(t *testing.T) {
 }
 
 func TestAnswerSecrets(t *testing.T) {
+	t.Parallel()
 	page := `<input type="hidden" name="csrf_token" value="t1"><META content='t2' name='csrf-token'><input name=q value=x><input name=_token value=t3><input id="password"><p value="t4" name="token"><input id=pin value=t5><input id=f1 name=otp value=t6>`
 	got := sentText(AnswerSecrets(answer(200, page, HARHeader{"Set-Cookie", "sid=s1; Path=/; Secure=1"}, HARHeader{"X-A", "b"})))
 	if want := "header:Set-Cookie=sid=s1; Path=/; Secure=1! cookie:sid=s1! form:csrf_token=t1! form:csrf-token=t2! form:_token=t3! form:token=t4! form:pin=t5! form:otp=t6!"; got != want {
@@ -360,6 +367,7 @@ func TestAnswerSecrets(t *testing.T) {
 }
 
 func TestNormalAnswer(t *testing.T) {
+	t.Parallel()
 	const token = "Zq7Lm2Xc9Vb4NkTr"
 	page := func(value, token string) string {
 		return "<h1>Search</h1>\n<p>for " + value + "</p>\n<input name=csrf value=" + token + ">"
@@ -401,6 +409,7 @@ func TestNormalAnswer(t *testing.T) {
 }
 
 func TestRefusesToken(t *testing.T) {
+	t.Parallel()
 	for body, want := range map[string]bool{
 		"<p>Invalid CSRF token</p>": true, "<p>The authenticity token is wrong</p>": true, "<p>Page expired</p>": true, "<h1>The change you wanted was rejected.</h1>": true, "<p>bad request</p>": false,
 		`<input name="csrf_token" value="x"><p>Amount is wrong</p>`: false,
@@ -414,6 +423,7 @@ func TestRefusesToken(t *testing.T) {
 }
 
 func TestRefusesRequest(t *testing.T) {
+	t.Parallel()
 	for body, want := range map[string]bool{
 		"<p>Hello</p>": false, "": false, `{"items":[{"id":7}]}`: false,
 		`<input type="password">`: true, `{"code":401,"msg":"please login first"}`: true, `{"error":"missing parameter 'q'"}`: true, "<p>Access denied</p>": true,
@@ -425,6 +435,7 @@ func TestRefusesRequest(t *testing.T) {
 }
 
 func TestMaskNamed(t *testing.T) {
+	t.Parallel()
 	const token = "Zq7Lm2Xc9Vb4NkTr5Yw8"
 	for text, want := range map[string]string{
 		"nothing to hide":                                 "nothing to hide",
@@ -483,6 +494,7 @@ func TestMaskNamed(t *testing.T) {
 }
 
 func TestRequestText(t *testing.T) {
+	t.Parallel()
 	jwt := accessJWT("alice", "c2ln")
 	show := func(name, value string) string {
 		if name == "hide" || strings.Contains(value, "SECRET") || strings.Contains(value, "CLASSIFIED") {
@@ -519,6 +531,34 @@ func TestRequestText(t *testing.T) {
 	head, _ := RequestText(AccessExchange{Method: "GET", URL: "https://a.test/reset/Zq7Lm2Xc9Vb4NkTr5Yw8/orders/17/%3Cb%3E/SECRET/?next=%2F%3Fcode%3Dc1"}, "*", show)
 	if want := "GET https://a.test/reset/*/orders/17/%3Cb%3E/***/?next=*"; head != want {
 		t.Errorf("got  %s\nwant %s", head, want)
+	}
+	head, _ = RequestText(AccessExchange{Method: "GET", URL: "https://a.test/login?next=https%3A%2F%2Fa.test%2Fcb%3Fq%3D1%26q%3D" + strings.ReplaceAll(jwt, ".", "%252E")}, "*", show)
+	if want := "GET https://a.test/login?next=*"; head != want {
+		t.Errorf("repeated nested URL param with JWT:\ngot  %s\nwant %s", head, want)
+	}
+	head, _ = RequestText(AccessExchange{Method: "GET", URL: "https://a.test/login?next=https%3A%2F%2Fa.test%2Fcb%3Fcode%3D100%25secret"}, "*", show)
+	if want := "GET https://a.test/login?next=*"; head != want {
+		t.Errorf("nested URL credential with literal percent:\ngot  %s\nwant %s", head, want)
+	}
+	head, _ = RequestText(AccessExchange{Method: "GET", URL: "https://a.test/login?next=https%3A%2F%2Fa.test%2Fcb%3Fcode%3Dsecret123%3Bfoo%3D1"}, "*", show)
+	if want := "GET https://a.test/login?next=*"; head != want {
+		t.Errorf("nested URL credential with semicolon:\ngot  %s\nwant %s", head, want)
+	}
+	partialMask := func(_, value string) string { return MaskNamed(value, "[redacted]") }
+	head, _ = RequestText(AccessExchange{Method: "GET", URL: "https://a.test/login?next=https%3A%2F%2Fa.test%2Fcb%3Fcode%3Dc1%26sid%3Dabcd1234"}, "*", partialMask)
+	if want := "GET https://a.test/login?next=*"; head != want {
+		t.Errorf("nested URL credential after partial mask:\ngot  %s\nwant %s", head, want)
+	}
+	multiPassMask := func(_, value string) string {
+		s := MaskNamed(value, "[redacted]")
+		for _, tok := range accessJWTs(s) {
+			s = strings.ReplaceAll(s, tok, "[redacted]")
+		}
+		return s
+	}
+	head, _ = RequestText(AccessExchange{Method: "GET", URL: "https://a.test/note?note=t%3D" + strings.ReplaceAll(jwt, ".", "%252E") + "%20password%3Dhunter22"}, "*", multiPassMask)
+	if want := "GET https://a.test/note?note=t=[redacted] password=[redacted]"; head != want {
+		t.Errorf("multi-pass partial redactions:\ngot  %s\nwant %s", head, want)
 	}
 	if head, _ = RequestText(AccessExchange{Method: "GET", URL: "https://a.test/x"}, "*", show); head != "GET https://a.test/x" {
 		t.Errorf("without a query: %s", head)

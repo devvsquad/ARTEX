@@ -2,10 +2,12 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"iter"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 )
 
 func TestLLMProfilePinRoundTrip(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	if _, ok := llmProfilePinFrom(ctx); ok {
 		t.Fatal("empty context must carry no pin")
@@ -159,6 +162,7 @@ func TestRotationConcurrentProvidersAndPrecedence(t *testing.T) {
 }
 
 func TestRotationConcurrentDispatchAndUpdates(t *testing.T) {
+	t.Parallel()
 	task := &Task{LLMProfileIDs: []int64{1, 2}, LLMRotate: true}
 	const workers = 100
 	counts := make(chan int64, workers)
@@ -185,7 +189,7 @@ func TestRotationConcurrentDispatchAndUpdates(t *testing.T) {
 	// Replace the chain while dispatching, exercising the shared list lock.
 	wg.Go(func() {
 		for i := range workers {
-			task.setLLMState(nil, nil, []int64{3, 4}, int64(i+1), "ready", "", i%2 == 0)
+			task.setLLMState(nil, nil, []int64{3, 4}, []int64{3, 4}, int64(i+1), "ready", "", i%2 == 0)
 		}
 	})
 	for range workers {
@@ -196,6 +200,7 @@ func TestRotationConcurrentDispatchAndUpdates(t *testing.T) {
 }
 
 func TestNextRotatedProfileRoundRobin(t *testing.T) {
+	t.Parallel()
 	tk := &Task{LLMProfileIDs: []int64{3, 1, 2}, LLMRotate: true}
 	want := []int64{3, 1, 2, 3, 1}
 	for i, w := range want {
@@ -207,9 +212,106 @@ func TestNextRotatedProfileRoundRobin(t *testing.T) {
 	if _, ok := (&Task{}).nextRotatedProfile(); ok {
 		t.Fatal("empty chain must not rotate")
 	}
-	tk.setLLMState(nil, nil, []int64{3, 1, 2}, 1, "ready", "", false)
+	tk.setLLMState(nil, nil, []int64{3, 1, 2}, []int64{3, 1, 2}, 1, "ready", "", false)
 	if _, ok := tk.nextRotatedProfile(); ok {
 		t.Fatal("disabled rotation must not assign a pin")
+	}
+}
+
+// An excluded profile must not take a turn: its turn used to fall back to the
+// active profile, which then ran twice as many intents as the other healthy one.
+func TestRotationSkipsExcludedProfiles(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer m.Close()
+	ids := []int64{}
+	for i := range 3 {
+		id, err := m.pg.SaveProfile(&db.LLMProfile{Name: fmt.Sprintf("rotation-skip-%d-%d", time.Now().UnixNano(), i), Format: "openai", BaseURL: "http://127.0.0.1:1/v1", Model: "test", APIKey: "test-key"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+		defer m.pg.DeleteProfile(id)
+	}
+	on := true
+	task, err := m.CreateTaskWithOptions("rotation skip", "test", db.TaskCreateOptions{LLMProfileIDs: ids, LLMRotate: &on})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.DeleteTask(task.ID, DeleteTaskOptions{})
+	s := &Server{m: m, provByProfile: map[int64]*provEntry{}, allowLoopbackModels: true}
+	runtime := &taskLLMRuntime{s: s, taskID: task.ID, agentKey: "worker"}
+	// assigned dispatches six intents of task and returns the profile each one runs on.
+	assigned := func(task *Task) []int64 {
+		t.Helper()
+		var got []int64
+		for range 6 {
+			ctx := context.Background()
+			if pin, ok := task.nextRotatedProfile(); ok {
+				ctx = withLLMProfilePin(ctx, pin)
+			}
+			sel, err := runtime.currentFor(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, sel.profileID)
+		}
+		return got
+	}
+	exclude := func(id int64) {
+		t.Helper()
+		selection := taskLLMSelection{profileID: id, revision: task.llmStateSnapshot().ChainRevision}
+		if _, err := runtime.streamHooks().exhaust(selection, errors.New("insufficient_quota")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, b, c := ids[0], ids[1], ids[2]
+	if got, want := assigned(task), []int64{a, b, c, a, b, c}; !slices.Equal(got, want) {
+		t.Fatalf("healthy chain: got %v, want %v", got, want)
+	}
+	exclude(b)
+	if got, want := assigned(task), []int64{a, c, a, c, a, c}; !slices.Equal(got, want) {
+		t.Fatalf("one excluded profile: got %v, want %v", got, want)
+	}
+	// The exclusion is stored, so a task loaded after a restart skips it as well.
+	n, _ := parseTaskID(task.ID)
+	pt, err := m.pg.GetTask(n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := assigned(taskFromPG(pt, task.Store, m.interceptor)), []int64{a, c, a, c, a, c}; !slices.Equal(got, want) {
+		t.Fatalf("reloaded task: got %v, want %v", got, want)
+	}
+	// Saving the chain resets the exclusion. Read the turns without a model call,
+	// which would sync the task by itself.
+	if _, err := m.ReplaceTaskLLMProfiles(task.ID, ids, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	turns := map[int64]int{}
+	for range 6 {
+		pin, _ := task.nextRotatedProfile()
+		turns[pin]++
+	}
+	if turns[a] != 2 || turns[b] != 2 || turns[c] != 2 {
+		t.Fatalf("saved chain: %v", turns)
+	}
+	exclude(b)
+	// Excluding the active profile moves the active profile on and leaves one.
+	exclude(a)
+	if got, want := assigned(task), []int64{c, c, c, c, c, c}; !slices.Equal(got, want) {
+		t.Fatalf("two excluded profiles: got %v, want %v", got, want)
+	}
+	// Nothing is left. The run must still stop on the exhausted chain.
+	exclude(c)
+	pin, ok := task.nextRotatedProfile()
+	if !ok || !slices.Contains(ids, pin) {
+		t.Fatalf("exhausted chain: pin=%d ok=%v", pin, ok)
+	}
+	var exhausted *taskLLMError
+	if _, err := runtime.currentFor(withLLMProfilePin(context.Background(), pin)); !errors.As(err, &exhausted) || !exhausted.chainExhausted {
+		t.Fatalf("exhausted chain: err=%v", err)
 	}
 }
 
@@ -252,6 +354,7 @@ func (p *pinCaptureProvider) Complete(ctx context.Context, _ llm.CompletionReque
 // planner does) must not drop the per-intent LLM profile pin on subsequent
 // worker intents, and a paused/deleting rollback must not advance rotation.
 func TestIntentWorkContextRotatesWithCachedExecCtx(t *testing.T) {
+	t.Parallel()
 	const (
 		taskID   = "77"
 		profileA = int64(101)

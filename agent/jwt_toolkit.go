@@ -34,10 +34,10 @@ const (
 	jwtDefaultHSAlphabet = "HS256"
 )
 
-// jwtHeader is the decoded JOSE header with the known attack-relevant fields
+// jwtToolkitHeader is the decoded JOSE header with the known attack-relevant fields
 // surfaced. Raw extras are preserved so the agent sees exactly what the server
 // produced.
-type jwtHeader struct {
+type jwtToolkitHeader struct {
 	Alg   string         `json:"alg"`
 	Typ   string         `json:"typ,omitempty"`
 	Kid   string         `json:"kid,omitempty"`
@@ -46,8 +46,8 @@ type jwtHeader struct {
 	Extra map[string]any `json:"-"`
 }
 
-func jwtHeaderFromMap(data map[string]any) jwtHeader {
-	h := jwtHeader{Alg: "none", Typ: "JWT"}
+func jwtToolkitHeaderFromMap(data map[string]any) jwtToolkitHeader {
+	h := jwtToolkitHeader{Alg: "none", Typ: "JWT"}
 	if v, ok := data["alg"].(string); ok {
 		h.Alg = v
 	} else if data["alg"] != nil {
@@ -75,8 +75,8 @@ func jwtHeaderFromMap(data map[string]any) jwtHeader {
 	return h
 }
 
-// jwtClaims is the decoded token body. Registered claims surfaced, extras kept.
-type jwtClaims struct {
+// jwtToolkitClaims is the decoded token body. Registered claims surfaced, extras kept.
+type jwtToolkitClaims struct {
 	Iss   *string        `json:"iss,omitempty"`
 	Sub   *string        `json:"sub,omitempty"`
 	Aud   any            `json:"aud,omitempty"`
@@ -87,8 +87,8 @@ type jwtClaims struct {
 	Extra map[string]any `json:"-"`
 }
 
-func jwtClaimsFromMap(data map[string]any) jwtClaims {
-	var c jwtClaims
+func jwtToolkitClaimsFromMap(data map[string]any) jwtToolkitClaims {
+	var c jwtToolkitClaims
 	known := map[string]bool{"iss": true, "sub": true, "aud": true, "exp": true, "nbf": true, "iat": true, "jti": true}
 	if v, ok := data["iss"].(string); ok {
 		c.Iss = &v
@@ -121,7 +121,7 @@ func jwtClaimsFromMap(data map[string]any) jwtClaims {
 	return c
 }
 
-func (c jwtClaims) toMap() map[string]any {
+func (c jwtToolkitClaims) toMap() map[string]any {
 	out := map[string]any{}
 	if c.Iss != nil {
 		out["iss"] = *c.Iss
@@ -150,10 +150,10 @@ func (c jwtClaims) toMap() map[string]any {
 	return out
 }
 
-// jwtToken is a parsed token: raw segments plus the findings the agent acts on.
-type jwtToken struct {
-	Header    jwtHeader
-	Claims    jwtClaims
+// jwtToolkitToken is a parsed token: raw segments plus the findings the agent acts on.
+type jwtToolkitToken struct {
+	Header    jwtToolkitHeader
+	Claims    jwtToolkitClaims
 	Signature []byte
 	Segments  [3]string
 	Findings  []string `json:"findings,omitempty"`
@@ -161,9 +161,9 @@ type jwtToken struct {
 	Expired   bool     `json:"expired"`
 }
 
-// jwtB64Decode accepts padded/unpadded base64url with slack for malformed
+// jwtToolkitB64Decode accepts padded/unpadded base64url with slack for malformed
 // tokens the agent is probing.
-func jwtB64Decode(s string) ([]byte, error) {
+func jwtToolkitB64Decode(s string) ([]byte, error) {
 	if s == "" {
 		return []byte{}, nil
 	}
@@ -173,13 +173,13 @@ func jwtB64Decode(s string) ([]byte, error) {
 	return base64.URLEncoding.DecodeString(s)
 }
 
-func jwtB64Encode(b []byte) string {
+func jwtToolkitB64Encode(b []byte) string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-// jwtParseToken parses a JWT without verifying the signature. It always
+// jwtToolkitParse parses a JWT without verifying the signature. It always
 // returns a token, even for malformed input — the caller reads Findings.
-func jwtParseToken(raw string) *jwtToken {
+func jwtToolkitParse(raw string) *jwtToolkitToken {
 	raw = strings.TrimSpace(raw)
 	findings := []string{}
 	parts := strings.Split(raw, ".")
@@ -194,7 +194,7 @@ func jwtParseToken(raw string) *jwtToken {
 		if seg == "" {
 			return map[string]any{}
 		}
-		b, err := jwtB64Decode(seg)
+		b, err := jwtToolkitB64Decode(seg)
 		if err != nil {
 			findings = append(findings, what+" not valid base64url JSON")
 			return map[string]any{}
@@ -211,7 +211,7 @@ func jwtParseToken(raw string) *jwtToken {
 
 	sig := []byte{}
 	if padded[2] != "" {
-		b, err := jwtB64Decode(padded[2])
+		b, err := jwtToolkitB64Decode(padded[2])
 		if err != nil {
 			findings = append(findings, "signature not valid base64url")
 		} else {
@@ -219,9 +219,9 @@ func jwtParseToken(raw string) *jwtToken {
 		}
 	}
 
-	h := jwtHeaderFromMap(headerMap)
-	c := jwtClaimsFromMap(claimMap)
-	t := &jwtToken{
+	h := jwtToolkitHeaderFromMap(headerMap)
+	c := jwtToolkitClaimsFromMap(claimMap)
+	t := &jwtToolkitToken{
 		Header: h, Claims: c, Signature: sig,
 		Segments: [3]string{padded[0], padded[1], padded[2]},
 		Alg:      h.Alg,
@@ -257,8 +257,8 @@ func jwtParseToken(raw string) *jwtToken {
 	return t
 }
 
-// jwtSignHS returns the HMAC digest for the HS* family.
-func jwtSignHS(alg string, key, msg []byte) ([]byte, error) {
+// jwtToolkitSign returns the HMAC digest for the HS* family.
+func jwtToolkitSign(alg string, key, msg []byte) ([]byte, error) {
 	var h func() hash.Hash
 	switch strings.ToUpper(alg) {
 	case "HS256":
@@ -275,13 +275,13 @@ func jwtSignHS(alg string, key, msg []byte) ([]byte, error) {
 	return mac.Sum(nil), nil
 }
 
-// jwtForgeToken builds a token with an arbitrary header/claims and algorithm,
+// jwtToolkitForge builds a token with an arbitrary header/claims and algorithm,
 // mirroring jwt.py forge_token. NONE strips the signature; HS* signs with the
 // given secret.
-func jwtForgeToken(headerMap map[string]any, claimsMap map[string]any, alg, secret string) (string, error) {
+func jwtToolkitForge(headerMap map[string]any, claimsMap map[string]any, alg, secret string) (string, error) {
 	alg = strings.ToUpper(alg)
 	if alg != "NONE" {
-		if _, err := jwtSignHS(alg, nil, nil); err != nil {
+		if _, err := jwtToolkitSign(alg, nil, nil); err != nil {
 			return "", err
 		}
 	}
@@ -308,7 +308,7 @@ func jwtForgeToken(headerMap map[string]any, claimsMap map[string]any, alg, secr
 	if err != nil {
 		return "", err
 	}
-	hSeg, cSeg := jwtB64Encode(hb), jwtB64Encode(cb)
+	hSeg, cSeg := jwtToolkitB64Encode(hb), jwtToolkitB64Encode(cb)
 	signingInput := hSeg + "." + cSeg
 
 	if alg == "NONE" {
@@ -317,40 +317,40 @@ func jwtForgeToken(headerMap map[string]any, claimsMap map[string]any, alg, secr
 	if secret == "" {
 		return "", errors.New("secret required for HMAC alg")
 	}
-	sig, err := jwtSignHS(alg, []byte(secret), []byte(signingInput))
+	sig, err := jwtToolkitSign(alg, []byte(secret), []byte(signingInput))
 	if err != nil {
 		return "", err
 	}
-	return hSeg + "." + cSeg + "." + jwtB64Encode(sig), nil
+	return hSeg + "." + cSeg + "." + jwtToolkitB64Encode(sig), nil
 }
 
-// jwtVerifyHS checks an HS* token against a candidate secret with
+// jwtToolkitVerify checks an HS* token against a candidate secret with
 // constant-time comparison. Non-HMAC algs return false.
-func jwtVerifyHS(t *jwtToken, secret string) bool {
+func jwtToolkitVerify(t *jwtToolkitToken, secret string) bool {
 	alg := strings.ToUpper(t.Header.Alg)
 	key := []byte(secret)
 	signingInput := t.Segments[0] + "." + t.Segments[1]
-	expected, err := jwtSignHS(alg, key, []byte(signingInput))
+	expected, err := jwtToolkitSign(alg, key, []byte(signingInput))
 	if err != nil {
 		return false
 	}
 	return hmac.Equal(expected, t.Signature)
 }
 
-// jwtWeakSecrets is the canonical weak-secret list (from jwt.py).
-var jwtWeakSecrets = []string{
+// jwtToolkitWeakSecrets is the canonical weak-secret list (from jwt.py).
+var jwtToolkitWeakSecrets = []string{
 	"", "secret", "password", "admin", "changeme", "token", "jwt", "key",
 	"your-256-bit-secret", "mysecret", "supersecret", "secretkey", "default",
 	"test", "hello", "123456", "example",
 }
 
-// jwtCrackHS dictionary-attacks an HS* token over the candidate list.
-func jwtCrackHS(t *jwtToken, candidates []string) (string, bool) {
+// jwtToolkitCrack dictionary-attacks an HS* token over the candidate list.
+func jwtToolkitCrack(t *jwtToolkitToken, candidates []string) (string, bool) {
 	if strings.HasPrefix(strings.ToUpper(t.Header.Alg), "HS") == false {
 		return "", false
 	}
 	for _, cand := range candidates {
-		if jwtVerifyHS(t, cand) {
+		if jwtToolkitVerify(t, cand) {
 			return cand, true
 		}
 	}
@@ -375,7 +375,7 @@ type jwtToolkitInput struct {
 	WordFile string         `json:"wordlist_file,omitempty"`
 }
 
-func jwtValidateInput(in jwtToolkitInput) error {
+func jwtToolkitValidate(in jwtToolkitInput) error {
 	if len(in.Token) > jwtMaxTokenBytes {
 		return fmt.Errorf("token exceeds %d byte limit", jwtMaxTokenBytes)
 	}
@@ -432,18 +432,18 @@ func jwtValidateInput(in jwtToolkitInput) error {
 	return nil
 }
 
-// jwtRunParse produces the parse result for one token.
-func jwtRunParse(raw string) *jwtToken {
-	return jwtParseToken(raw)
+// jwtToolkitRunParse produces the parse result for one token.
+func jwtToolkitRunParse(raw string) *jwtToolkitToken {
+	return jwtToolkitParse(raw)
 }
 
-// jwtRunForge builds the forged token for the requested attack.
-func jwtRunForge(in jwtToolkitInput) (map[string]any, error) {
+// jwtToolkitRunForge builds the forged token for the requested attack.
+func jwtToolkitRunForge(in jwtToolkitInput) (map[string]any, error) {
 	// Base header/claims: from the provided token when given, else defaults.
 	var baseHeader map[string]any
 	var baseClaims map[string]any
 	if strings.TrimSpace(in.Token) != "" {
-		base := jwtParseToken(in.Token)
+		base := jwtToolkitParse(in.Token)
 		b, _ := json.Marshal(base.Header)
 		_ = json.Unmarshal(b, &baseHeader)
 		baseClaims = base.Claims.toMap()
@@ -458,7 +458,7 @@ func jwtRunForge(in jwtToolkitInput) (map[string]any, error) {
 	out := map[string]any{"attack": in.Attack}
 	switch in.Attack {
 	case "none_attack":
-		tok, err := jwtForgeToken(baseHeader, baseClaims, "none", "")
+		tok, err := jwtToolkitForge(baseHeader, baseClaims, "none", "")
 		if err != nil {
 			return nil, err
 		}
@@ -466,7 +466,7 @@ func jwtRunForge(in jwtToolkitInput) (map[string]any, error) {
 		out["note"] = "alg=none unsigned token; replay it against the target and compare with the signed baseline (RawHTTP)"
 	case "key_confusion":
 		// RS→HS key confusion: the public-key PEM bytes ARE the HMAC secret.
-		tok, err := jwtForgeToken(baseHeader, baseClaims, "HS256", in.PEM)
+		tok, err := jwtToolkitForge(baseHeader, baseClaims, "HS256", in.PEM)
 		if err != nil {
 			return nil, err
 		}
@@ -484,7 +484,7 @@ func jwtRunForge(in jwtToolkitInput) (map[string]any, error) {
 		if alg == "" {
 			alg = "HS256"
 		}
-		tok, err := jwtForgeToken(baseHeader, merged, alg, in.Secret)
+		tok, err := jwtToolkitForge(baseHeader, merged, alg, in.Secret)
 		if err != nil {
 			return nil, err
 		}
@@ -499,7 +499,7 @@ func jwtRunForge(in jwtToolkitInput) (map[string]any, error) {
 		if in.Alg == "" {
 			in.Alg = "HS256"
 		}
-		tok, err := jwtForgeToken(baseHeader, baseClaims, in.Alg, in.Secret)
+		tok, err := jwtToolkitForge(baseHeader, baseClaims, in.Alg, in.Secret)
 		if err != nil {
 			return nil, err
 		}
@@ -507,15 +507,15 @@ func jwtRunForge(in jwtToolkitInput) (map[string]any, error) {
 		baseHeader["kid"] = in.Kid
 		hb, _ := json.Marshal(baseHeader)
 		cb, _ := json.Marshal(baseClaims)
-		hSeg, cSeg := jwtB64Encode(hb), jwtB64Encode(cb)
+		hSeg, cSeg := jwtToolkitB64Encode(hb), jwtToolkitB64Encode(cb)
 		if in.Secret == "" {
 			out["forged_token"] = hSeg + "." + cSeg + "."
 		} else {
-			sig, err := jwtSignHS(in.Alg, []byte(in.Secret), []byte(hSeg+"."+cSeg))
+			sig, err := jwtToolkitSign(in.Alg, []byte(in.Secret), []byte(hSeg+"."+cSeg))
 			if err != nil {
 				return nil, err
 			}
-			out["forged_token"] = hSeg + "." + cSeg + "." + jwtB64Encode(sig)
+			out["forged_token"] = hSeg + "." + cSeg + "." + jwtToolkitB64Encode(sig)
 		}
 		_ = tok
 		out["kid"] = in.Kid
@@ -534,15 +534,15 @@ func jwtRunForge(in jwtToolkitInput) (map[string]any, error) {
 		}
 		hb, _ := json.Marshal(baseHeader)
 		cb, _ := json.Marshal(baseClaims)
-		hSeg, cSeg := jwtB64Encode(hb), jwtB64Encode(cb)
+		hSeg, cSeg := jwtToolkitB64Encode(hb), jwtToolkitB64Encode(cb)
 		if in.Secret == "" {
 			out["forged_token"] = hSeg + "." + cSeg + "."
 		} else {
-			sig, err := jwtSignHS(in.Alg, []byte(in.Secret), []byte(hSeg+"."+cSeg))
+			sig, err := jwtToolkitSign(in.Alg, []byte(in.Secret), []byte(hSeg+"."+cSeg))
 			if err != nil {
 				return nil, err
 			}
-			out["forged_token"] = hSeg + "." + cSeg + "." + jwtB64Encode(sig)
+			out["forged_token"] = hSeg + "." + cSeg + "." + jwtToolkitB64Encode(sig)
 		}
 		out[field] = val
 		out["note"] = field + " header set — if the server fetches keys from the header URL, host your own JWKS and re-sign (RawHTTP can serve it via the task proxy)"
@@ -550,9 +550,9 @@ func jwtRunForge(in jwtToolkitInput) (map[string]any, error) {
 	return out, nil
 }
 
-// jwtRunCrack bounds and runs the dictionary attack.
-func jwtRunCrack(in jwtToolkitInput) (map[string]any, error) {
-	t := jwtParseToken(in.Token)
+// jwtToolkitRunCrack bounds and runs the dictionary attack.
+func jwtToolkitRunCrack(in jwtToolkitInput) (map[string]any, error) {
+	t := jwtToolkitParse(in.Token)
 	upper := strings.ToUpper(t.Header.Alg)
 	if upper != "HS256" && upper != "HS384" && upper != "HS512" {
 		return nil, fmt.Errorf("crack only applies to HS* tokens; token alg is %s", t.Header.Alg)
@@ -586,7 +586,7 @@ func jwtRunCrack(in jwtToolkitInput) (map[string]any, error) {
 	for _, w := range candidates {
 		trimmed = append(trimmed, strings.TrimRight(w, "\r"))
 	}
-	if secret, found := jwtCrackHS(t, trimmed); found {
+	if secret, found := jwtToolkitCrack(t, trimmed); found {
 		return map[string]any{"cracked": true, "secret": secret, "alg": t.Header.Alg}, nil
 	}
 	return map[string]any{
@@ -622,18 +622,18 @@ func (t *ToolSet) jwtToolkit() actool.CoreTool {
 			if err := json.Unmarshal(in, &input); err != nil {
 				return actool.Errorf(jwtToolName + ": invalid input"), nil
 			}
-			if err := jwtValidateInput(input); err != nil {
+			if err := jwtToolkitValidate(input); err != nil {
 				return actool.Errorf(jwtToolName + ": " + err.Error()), nil
 			}
 			var out any
 			var err error
 			switch input.Operation {
 			case "parse":
-				out = jwtRunParse(input.Token)
+				out = jwtToolkitRunParse(input.Token)
 			case "forge":
-				out, err = jwtRunForge(input)
+				out, err = jwtToolkitRunForge(input)
 			case "crack":
-				out, err = jwtRunCrack(input)
+				out, err = jwtToolkitRunCrack(input)
 			}
 			if err != nil {
 				return actool.Errorf(jwtToolName + ": " + err.Error()), nil

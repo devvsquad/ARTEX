@@ -8,6 +8,7 @@ import (
 )
 
 func TestParseFrameAncestors(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		raw     string
@@ -18,6 +19,7 @@ func TestParseFrameAncestors(t *testing.T) {
 		{name: "one origin", raw: " https://console.example.com ", want: "https://console.example.com"},
 		{name: "multiple normalized and deduplicated", raw: "HTTPS://Console.Example.com/, https://console.example.com", want: "https://console.example.com"},
 		{name: "idna host becomes ascii", raw: "https://bücher.example", want: "https://xn--bcher-kva.example"},
+		{name: "lowest valid port", raw: "https://console.example.com:1", want: "https://console.example.com:1"},
 		{name: "highest valid port", raw: "https://console.example.com:65535", want: "https://console.example.com:65535"},
 		{name: "no scheme", raw: "console.example.com", wantErr: true},
 		{name: "path not allowed", raw: "https://console.example.com/appsec", wantErr: true},
@@ -36,6 +38,9 @@ func TestParseFrameAncestors(t *testing.T) {
 		{name: "http not allowed", raw: "http://console.example.com", wantErr: true},
 		{name: "loopback http not allowed", raw: "http://127.0.0.1:5173", wantErr: true},
 		{name: "localhost http not allowed", raw: "http://localhost:5173", wantErr: true},
+		{name: "port zero", raw: "https://example.com:0", wantErr: true},
+		{name: "port all zeros", raw: "https://example.com:0000", wantErr: true},
+		{name: "port with leading zero", raw: "https://example.com:0443", wantErr: true},
 		{name: "port above 65535", raw: "https://example.com:99999", wantErr: true},
 		{name: "empty label", raw: "https://a..b.com", wantErr: true},
 		{name: "trailing dot", raw: "https://example.com.", wantErr: true},
@@ -65,6 +70,7 @@ func TestParseFrameAncestors(t *testing.T) {
 // IDNA conversion and empty after it, so the conversion result is what has to
 // be checked.
 func TestParseFrameAncestorsRejectsHostEmptyAfterIDNA(t *testing.T) {
+	t.Parallel()
 	_, err := ParseFrameAncestors("https://\u00ad")
 	if err == nil {
 		t.Fatal("ParseFrameAncestors: want an error for a hostname that is empty after IDNA conversion")
@@ -77,6 +83,7 @@ func TestParseFrameAncestorsRejectsHostEmptyAfterIDNA(t *testing.T) {
 // A rejected entry is reported by index and reason only. The value can carry
 // a sensitive query string or fragment, so it must never reach the log.
 func TestParseFrameAncestorsErrorDoesNotEchoRawValue(t *testing.T) {
+	t.Parallel()
 	const secret = "https://console.example.com/app?token=s3cr3t"
 	_, err := ParseFrameAncestors(secret)
 	if err == nil {
@@ -95,6 +102,7 @@ func TestParseFrameAncestorsErrorDoesNotEchoRawValue(t *testing.T) {
 
 // The second entry is the invalid one, so the index has to point at it.
 func TestParseFrameAncestorsErrorNamesOffendingEntryIndex(t *testing.T) {
+	t.Parallel()
 	_, err := ParseFrameAncestors("https://console.example.com, https://console.example.com/appsec")
 	if err == nil {
 		t.Fatal("ParseFrameAncestors: want an error for an origin with a path")
@@ -105,6 +113,7 @@ func TestParseFrameAncestorsErrorNamesOffendingEntryIndex(t *testing.T) {
 }
 
 func TestFrameAncestorsConfiguredReplacesSelfOnlyHeaders(t *testing.T) {
+	t.Parallel()
 	handler := (&Server{frameAncestors: "https://console.example.com http://localhost:5173"}).Handler()
 	for _, path := range []string{"/", "/settings/", "/api/health"} {
 		res := httptest.NewRecorder()

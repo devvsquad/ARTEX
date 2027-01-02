@@ -3,6 +3,7 @@ package traffic
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
@@ -11,11 +12,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -92,6 +95,11 @@ type HAREntry struct {
 	Cache           HARCache    `json:"cache"`
 	Timings         HARTimings  `json:"timings"`
 	ArtexExchangeID string      `json:"_artexExchangeId,omitempty"`
+	// A string, as nanoseconds do not fit a JavaScript number. Anything else is
+	// ignored and does not make the file invalid.
+	ArtexOrdinal any `json:"_artexOrdinal,omitempty"`
+	// true if the ordinal comes from an upgrade, see ordinal.go.
+	ArtexOrdinalBackfilled any `json:"_artexOrdinalBackfilled,omitempty"`
 }
 
 type HARRequest struct {
@@ -232,6 +240,10 @@ func (t *Traffic) ImportHAR(raw []byte, opts HARImportOptions) (HARImportResult,
 		}
 	}
 
+	ordinals, backfilled, err := t.harOrdinals(doc.Log.Entries)
+	if err != nil {
+		return HARImportResult{}, err
+	}
 	var totalBytes int64
 	for i, entry := range doc.Log.Entries {
 		parsed, err := parseHAREntry(entry)
@@ -249,6 +261,7 @@ func (t *Traffic) ImportHAR(raw []byte, opts HARImportOptions) (HARImportResult,
 			break
 		}
 
+		parsed.ordinal, parsed.backfilled = ordinals[parsed.id], backfilled[parsed.id]
 		inserted, err := t.insertHARExchange(parsed)
 		if err != nil {
 			res.Failed++
@@ -270,6 +283,7 @@ func decodeHARDocument(raw []byte) (HAR, error) {
 		return HAR{}, fmt.Errorf("%w: empty HAR document", ErrInvalidHAR)
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber() // a number too large for a float64 must not fail in HAREntry.ArtexOrdinal
 	var doc HAR
 	if err := dec.Decode(&doc); err != nil {
 		return HAR{}, fmt.Errorf("%w: malformed JSON: %v", ErrInvalidHAR, err)
@@ -293,6 +307,8 @@ func decodeHARDocument(raw []byte) (HAR, error) {
 type parsedHARExchange struct {
 	id          string
 	ts          int64
+	ordinal     int64
+	backfilled  bool
 	host        string
 	method      string
 	urlTemplate string
@@ -437,6 +453,306 @@ func harExchangeID(ts int64, method, rawURL string, status int, reqBody, respBod
 	return "har-" + hex.EncodeToString(h.Sum(nil))
 }
 
+// harOrdinals returns the ordinals of the exchanges in a HAR file by id, and which
+// of them are marked as the ones of an upgrade, see ordinal.go. An ARTEX
+// export brings them along. Any other entry gets one from its start time (see
+// harStartOffsets) or, as many tools write whole seconds only, from its place among
+// the exchanges of that second. That depends on the file alone, so importing it
+// again after a purge puts each exchange back where it was. Only next to rows from
+// before the upgrade is that not enough, see returnToLegacyPlaces.
+//
+// ImportHAR parses the entries once more. That takes little time, and it avoids
+// keeping all decoded bodies in memory.
+func (t *Traffic) harOrdinals(entries []HAREntry) (map[string]int64, map[string]bool, error) {
+	ordinals, backfilled := map[string]int64{}, map[string]bool{}
+	inFile := map[string]int64{}    // the ordinals that the file brings along
+	positions := map[int64]int64{}  // exchanges so far in each second
+	seconds := map[int64][]string{} // ids of the exchanges in each second
+	offsets := harStartOffsets(entries)
+	for i, entry := range entries {
+		ex, err := parseHAREntry(entry)
+		if err != nil || ordinals[ex.id] > 0 {
+			continue // not stored: invalid, or the same exchange again
+		}
+		positions[ex.ts]++
+		text, _ := entry.ArtexOrdinal.(string)
+		if v, err := strconv.ParseInt(text, 10, 64); err == nil && storedOrdinal(v) {
+			inFile[ex.id], backfilled[ex.id] = v, entry.ArtexOrdinalBackfilled == true
+		}
+		seconds[ex.ts] = append(seconds[ex.ts], ex.id)
+		ordinals[ex.id] = legacyOrdinal(ex.id, ex.ts, positions[ex.ts])
+		if offsets[i] > 0 {
+			ordinals[ex.id] = ordinalAt(ex.ts, offsets[i])
+		}
+	}
+	marksInFile := maps.Clone(backfilled)
+	err := t.returnToLegacyPlaces(seconds, inFile, ordinals, backfilled)
+	maps.Copy(ordinals, inFile)
+	maps.Copy(backfilled, marksInFile)
+	return ordinals, backfilled, err
+}
+
+// returnToLegacyPlaces changes ordinals in the seconds where the index has rows of
+// the same file from before the upgrade. An older build did not store the fraction
+// of a start, so these rows are in the order of the index. The exchanges that are
+// missing go back to them in the order of the file: right behind the rows before
+// or, at the beginning, in front of the first one. Rows that are not in this file,
+// such as those left out of a filtered copy, do not count. The rows keep their
+// ordinals, as archives and exports may already carry them.
+//
+// The mark in the index tells which rows are from before the upgrade, not their
+// ordinals: a start in the first millisecond gives a similar one. An entry with a
+// marked ordinal counts as such a row, whether the index has it or not. Exchanges
+// that go back get the mark too.
+func (t *Traffic) returnToLegacyPlaces(seconds map[int64][]string, inFile, ordinals map[string]int64, backfilled map[string]bool) error {
+	raw, err := json.Marshal(slices.Collect(maps.Keys(ordinals)))
+	if err != nil {
+		return err
+	}
+	second := map[string]int64{}
+	for ts, ids := range seconds {
+		for _, id := range ids {
+			second[id] = ts
+		}
+	}
+	rows, err := t.db.Query(`SELECT id,COALESCE(ts,0),ordinal,ordinal_backfilled FROM exchanges WHERE id IN (SELECT value FROM json_each(?))`, string(raw))
+	if err != nil {
+		return fmt.Errorf("reading index: %w", err)
+	}
+	defer rows.Close()
+	stored := maps.Clone(inFile)
+	for rows.Next() {
+		var id string
+		var ts, ordinal int64
+		var mark bool
+		if err := rows.Scan(&id, &ts, &ordinal, &mark); err != nil {
+			return fmt.Errorf("reading index: %w", err)
+		}
+		if ts == second[id] { // or else the start in the file was changed
+			stored[id], backfilled[id] = ordinal, mark
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("reading index: %w", err)
+	}
+
+	for ts, ids := range seconds {
+		start, end := ordinalAt(ts, legacyOrdinalStart), ordinalAt(ts, legacyOrdinalSlot)
+		for _, id := range ids {
+			// A row from after the upgrade can be in front of the older ones, because it
+			// starts there or went back there. Then the search begins at the first ordinal
+			// of the second. Without the mark, an ordinal up to the number of entries does
+			// not count, as it can be a position. A file can also bring a mark with an
+			// ordinal of another second, which does not count either.
+			begin, v := ordinalAt(ts, 0), stored[id]
+			if (backfilled[id] || v > begin+int64(len(ids))) && v >= begin && v <= start && recordedOrdinal(id, ts) == 0 {
+				start = begin
+			}
+		}
+		first, legacy := end, false
+		var known, old []string // the exchanges with an ordinal, and the marked ones of them
+		for _, id := range ids {
+			// A recorded exchange has the same place without the mark, unless the file has
+			// another start for it.
+			legacy = legacy || backfilled[id] && ordinals[id] != recordedOrdinal(id, ts)
+			if v := stored[id]; v > start && recordedOrdinal(id, ts) == 0 {
+				first = min(first, v)
+				known = append(known, id)
+				if backfilled[id] {
+					old = append(old, id)
+				}
+			}
+		}
+		if !legacy {
+			continue
+		}
+		inOrder := longestRising(old, stored)
+
+		// The imported rows of all files in this second.
+		var list string
+		if err := t.db.QueryRow(`SELECT json_group_array(ordinal ORDER BY ordinal) FROM exchanges WHERE ts=? AND ordinal>? AND ordinal<?`,
+			ts, start, end).Scan(&list); err != nil {
+			return fmt.Errorf("reading index: %w", err)
+		}
+		var used []int64
+		if err := json.Unmarshal([]byte(list), &used); err != nil {
+			return fmt.Errorf("reading index: %w", err)
+		}
+		used = slices.Concat([]int64{start}, used, []int64{end})
+		for _, id := range known {
+			used = append(used, stored[id]) // not in the index if it is from the file
+		}
+		slices.Sort(used)
+		used = slices.Compact(used)
+
+		i, _ := slices.BinarySearch(used, first)
+		lowest, last := start, used[i-1] // the ordinals of the row before, in this file and in all
+		var missing []string
+		putBack := func() {
+			if last < end { // later on their start time decides
+				next := end // the next row of this file
+				for _, id := range known {
+					if stored[id] > last {
+						next = min(next, stored[id])
+					}
+				}
+				count := int64(len(missing))
+				// Rows of other files can be in between, so this looks for the first gap with
+				// enough room.
+				var low, high int64
+				for _, from := range []int64{last, lowest} {
+					i, _ := slices.BinarySearch(used, from+1)
+					for ; high == 0 && used[i-1] < next; i++ {
+						if used[i]-used[i-1] > count {
+							low, high = used[i-1], used[i]
+						}
+					}
+				}
+				// A later import can bring more exchanges between these, so they are spread
+				// evenly. Behind the last row of the file more can only follow at the end.
+				step := (high - low) / (count + 1)
+				if step < legacyOrdinalStep && next == end {
+					step = max(step/16, 1)
+				}
+				for n, id := range missing {
+					backfilled[id] = true
+					ordinals[id] = low + min(step, legacyOrdinalStep)*int64(n+1)
+				}
+				if high == 0 { // no such gap, so they take the free ordinals one by one
+					free, v := lowest, lowest+1
+					for _, id := range missing {
+						for ; v < next; v++ {
+							if _, taken := slices.BinarySearch(used, v); !taken {
+								free = v
+								v++
+								break
+							}
+						}
+						ordinals[id] = free // the last ones share one if there are too few
+					}
+				}
+			}
+			missing = nil
+		}
+		// Rows can be in another order than the file, for example after a purge and an
+		// import with the older build. An exchange goes behind all rows that come before
+		// it in the file, if that is in front of all others. Or else inOrder decides.
+		lowestAfter := make([]int64, len(ids)+1)
+		lowestAfter[len(ids)] = math.MaxInt64
+		for i := len(ids) - 1; i >= 0; i-- {
+			lowestAfter[i] = lowestAfter[i+1]
+			if v := stored[ids[i]]; v > start && recordedOrdinal(ids[i], ts) == 0 {
+				lowestAfter[i] = min(lowestAfter[i], v)
+			}
+		}
+		var highestBefore, latest int64
+		for i, id := range ids {
+			if v := recordedOrdinal(id, ts); v > 0 {
+				ordinals[id], backfilled[id] = v, true
+				continue
+			}
+			v := stored[id]
+			if inFile[id] > 0 && !backfilled[id] { // no older row, does not move the others
+				latest = max(latest, v)
+				if v < end { // but the entries behind it do not pass it
+					highestBefore = max(highestBefore, v)
+				}
+				continue
+			}
+			if v == 0 && latest > 0 && ordinals[id] > max(latest, highestBefore) && ordinals[id] < lowestAfter[i] {
+				continue // the start time is right behind such an entry
+			}
+			if v == 0 {
+				if highestBefore > last && highestBefore < lowestAfter[i] {
+					putBack()
+					lowest, last = highestBefore, highestBefore
+				}
+				missing = append(missing, id)
+				continue
+			}
+			ordinals[id] = v // also if a purge removes the row before the insert
+			highestBefore = max(highestBefore, v)
+			if len(inOrder) > 0 && id == inOrder[0] {
+				inOrder = inOrder[1:]
+			} else if len(inOrder) > 0 || v < end {
+				continue
+			}
+			putBack()
+			lowest, last = v, v
+		}
+		putBack()
+	}
+	return nil
+}
+
+// longestRising returns the largest part of ids whose ordinals rise, the first one
+// if there are several.
+func longestRising(ids []string, ordinals map[string]int64) []string {
+	values := make([]int64, len(ids))
+	length, next := make([]int, len(ids)), make([]int, len(ids)) // of the part that begins here
+	first := 0
+	for i := len(ids) - 1; i >= 0; i-- {
+		values[i], length[i], next[i] = ordinals[ids[i]], 1, len(ids)
+		for j := i + 1; j < len(ids); j++ {
+			if values[j] > values[i] && length[j] >= length[i] {
+				length[i], next[i] = length[j]+1, j
+			}
+		}
+		if length[i] >= length[first] {
+			first = i
+		}
+	}
+	var part []string
+	for i := first; i < len(ids); i = next[i] {
+		part = append(part, ids[i])
+	}
+	return part
+}
+
+// harStartOffsets returns the nanoseconds into its second for each entry whose
+// start time has a fraction, by index. Entries with the same start follow each
+// other in the order of the file, so an offset can be a little later than the
+// start, or earlier at the very end of a second.
+func harStartOffsets(entries []HAREntry) map[int]int64 {
+	type start struct {
+		index      int
+		ts, offset int64
+	}
+	var starts []start
+	perSecond := map[int64]int64{}
+	for i, entry := range entries {
+		at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(entry.StartedDateTime))
+		if err != nil {
+			continue // parseHAREntry reports it
+		}
+		perSecond[at.Unix()]++
+		if at.Nanosecond() > 0 {
+			starts = append(starts, start{i, at.Unix(), int64(at.Nanosecond())})
+		}
+	}
+	slices.SortStableFunc(starts, func(a, b start) int {
+		return cmp.Or(cmp.Compare(a.ts, b.ts), cmp.Compare(a.offset, b.offset))
+	})
+	for i := range starts {
+		// Entries without a fraction use their position, so the others start behind.
+		last := perSecond[starts[i].ts]
+		if i > 0 && starts[i-1].ts == starts[i].ts {
+			last = starts[i-1].offset
+		}
+		starts[i].offset = max(starts[i].offset, last+1)
+	}
+	offsets := make(map[int]int64, len(starts))
+	for i := len(starts) - 1; i >= 0; i-- {
+		next := ordinalSecond
+		if i+1 < len(starts) && starts[i+1].ts == starts[i].ts {
+			next = starts[i+1].offset
+		}
+		starts[i].offset = min(starts[i].offset, next-1)
+		offsets[starts[i].index] = starts[i].offset
+	}
+	return offsets
+}
+
 func validArtexExchangeID(id string) bool {
 	if id == "" || len(id) > maxArtexIDLen {
 		return false
@@ -454,35 +770,49 @@ func validArtexExchangeID(id string) bool {
 
 // redactURLUserinfo strips user:pass@ from both parseable and malformed URLs so
 // credentials never leak into stored URLs or import error details.
-func redactURLUserinfo(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
+// urlUserinfoSpan locates the userinfo span [start, end) (including the
+// trailing '@') in malformed or opaque URLs where url.Parse does not populate
+// u.User. It returns ambiguous=true when another '@' remains after stripping a
+// delimiter-bearing password.
+func urlUserinfoSpan(s string) (start, end int, ambiguous bool) {
+	prefixEnd := -1
 	if u, err := url.Parse(s); err == nil {
-		// A URL that parses carries its userinfo in u.User, or none at all. Only
-		// a URL the parser rejects reaches the text fallback below, which cannot
-		// tell a credential from a path or a port.
-		if u.User == nil {
-			return s
+		if u.User != nil {
+			return -1, -1, false
 		}
-		u.User = nil
-		return u.String()
+		isDataURI := strings.EqualFold(u.Scheme, "data") && strings.Contains(u.Opaque, ",")
+		hasAt := strings.Contains(u.Opaque, "@") || strings.Contains(u.RawQuery, "@") || strings.Contains(u.Fragment, "@")
+		if u.Host == "" && u.Opaque != "" && !strings.EqualFold(u.Scheme, "mailto") && !isDataURI && hasAt {
+			prefixEnd = 0
+		} else {
+			return -1, -1, false
+		}
 	}
-	schemeEnd := strings.Index(s, "://")
-	if schemeEnd < 0 {
-		return s
+	if prefixEnd < 0 {
+		if schemeEnd := strings.Index(s, "://"); schemeEnd >= 0 {
+			prefixEnd = schemeEnd + 3
+		} else if strings.HasPrefix(s, "//") {
+			prefixEnd = 2
+		} else if strings.Contains(s, "@") && !strings.HasPrefix(strings.ToLower(s), "mailto:") {
+			prefixEnd = 0
+		} else {
+			return -1, -1, false
+		}
 	}
-	rest := s[schemeEnd+3:]
+	rest := s[prefixEnd:]
 	authEnd := strings.IndexAny(rest, "/?#")
 	auth := rest
-	tail := ""
 	if authEnd >= 0 {
 		auth = rest[:authEnd]
-		tail = rest[authEnd:]
 	}
 	if at := strings.LastIndexByte(auth, '@'); at >= 0 {
-		return s[:schemeEnd+3] + auth[at+1:] + tail
+		// Without a scheme/authority delimiter ("//"), another '@' after a
+		// path/query/fragment cut makes the credential boundary ambiguous
+		// (e.g. "alice:p@a/ss@host").
+		if prefixEnd == 0 && authEnd >= 0 && strings.Contains(rest[authEnd:], "@") {
+			return prefixEnd, len(s), true
+		}
+		return prefixEnd, prefixEnd + at + 1, false
 	}
 	// A password that carries an unencoded slash or question mark stops the cut
 	// above before the '@', which leaves the credential in place. The credential
@@ -494,10 +824,56 @@ func redactURLUserinfo(raw string) string {
 		if colon := strings.IndexByte(prefix, ':'); colon >= 0 &&
 			!strings.ContainsAny(prefix[:colon], "/?#[") &&
 			!isPortColon(prefix[colon+1:]) {
-			return s[:schemeEnd+3] + stripUserinfo(rest[at+1:])
+			next := prefixEnd + at + 1
+			// If another '@' remains after the cut, treat the value as ambiguous
+			// unless the remainder parses cleanly with no '@' in its authority and
+			// the cut already crossed a path delimiter (e.g. user:s3/cr@host/p@q).
+			if rem := s[next:]; strings.Contains(rem, "@") {
+				remAuth := rem
+				if i := strings.IndexAny(rem, "/?#"); i >= 0 {
+					remAuth = rem[:i]
+				}
+				_, remErr := url.Parse("http://" + rem)
+				if lastAuthAt := strings.LastIndexByte(remAuth, '@'); lastAuthAt >= 0 {
+					next += lastAuthAt + 1
+					rem = s[next:]
+					if strings.Contains(rem, "@") {
+						remAuth = rem
+						if i := strings.IndexAny(rem, "/?#"); i >= 0 {
+							remAuth = rem[:i]
+						}
+						_, remErr = url.Parse("http://" + rem)
+						if remErr != nil || strings.Contains(remAuth, "@") || !strings.Contains(prefix, "/") {
+							return prefixEnd, len(s), true
+						}
+					}
+				} else if remErr != nil || !strings.Contains(prefix, "/") {
+					return prefixEnd, len(s), true
+				}
+			}
+			return prefixEnd, next, false
 		}
 	}
-	return s
+	return -1, -1, false
+}
+
+func redactURLUserinfo(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if u, err := url.Parse(s); err == nil && u.User != nil {
+		u.User = nil
+		return u.String()
+	}
+	start, end, ambiguous := urlUserinfoSpan(s)
+	if start < 0 {
+		return s
+	}
+	if ambiguous {
+		return s[:start] + "[REDACTED]"
+	}
+	return s[:start] + s[end:]
 }
 
 func formatHARHeaders(headers []HARHeader, checkHeader string) (formatted string, contentType string, hasChecked bool, err error) {
@@ -699,9 +1075,9 @@ func (t *Traffic) insertHARExchange(ex parsedHARExchange) (bool, error) {
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
-		ex.id, ex.ts, ex.host, ex.method, ex.urlTemplate, ex.rawURL, ex.status, ex.respCT, len(ex.reqBody), len(ex.respBody))
+	res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,ordinal,ordinal_backfilled)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?)`,
+		ex.id, ex.ts, ex.host, ex.method, ex.urlTemplate, ex.rawURL, ex.status, ex.respCT, len(ex.reqBody), len(ex.respBody), ex.ordinal, ex.backfilled)
 	if err != nil {
 		return false, fmt.Errorf("writing index: %w", err)
 	}
@@ -739,7 +1115,7 @@ VALUES(?,?,?,?,?,?,?)`,
 }
 
 // ExportHAR exports exchanges matching f as a valid HAR 1.2 document in stable
-// chronological order (ts ASC, id ASC), capped by opts.MaxEntries,
+// chronological order (ts ASC, ordinal ASC, id ASC), capped by opts.MaxEntries,
 // opts.MaxTotalBytes (raw headers + bodies), and opts.MaxJSONBytes (marshaled
 // JSON size). Truncation is reported in both HARExportMeta and the HAR 1.2
 // custom fields _truncated / _truncatedReason / _totalMatched.
@@ -770,6 +1146,8 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 	type exRow struct {
 		id          string
 		ts          int64
+		ordinal     int64
+		backfilled  bool
 		host        string
 		method      string
 		rawURL      string
@@ -779,8 +1157,9 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 	}
 
 	// Fetch at most MaxEntries+1 rows so we know whether the entry cap fired.
-	sel := `SELECT id,ts,host,method,url,status,content_type,path FROM exchanges` +
-		where + ` ORDER BY ts ASC, id ASC LIMIT ?`
+	// The order is the one of the list sorted by time, see Page.
+	sel := `SELECT id,ts,ordinal,ordinal_backfilled,host,method,url,status,content_type,path FROM exchanges` +
+		where + ` ORDER BY ts ASC, ordinal ASC, id ASC LIMIT ?`
 	qargs := append(append([]any{}, args...), opts.MaxEntries+1)
 	rows, err := t.db.Query(sel, qargs...)
 	if err != nil {
@@ -789,7 +1168,7 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 	var matched []exRow
 	for rows.Next() {
 		var r exRow
-		if err := rows.Scan(&r.id, &r.ts, &r.host, &r.method, &r.rawURL, &r.status, &r.contentType, &r.legacyPath); err != nil {
+		if err := rows.Scan(&r.id, &r.ts, &r.ordinal, &r.backfilled, &r.host, &r.method, &r.rawURL, &r.status, &r.contentType, &r.legacyPath); err != nil {
 			rows.Close()
 			return HAR{}, HARExportMeta{}, err
 		}
@@ -880,6 +1259,10 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 			Cache:           HARCache{},
 			Timings:         HARTimings{Send: -1, Wait: -1, Receive: -1},
 			ArtexExchangeID: r.id,
+			ArtexOrdinal:    strconv.FormatInt(r.ordinal, 10),
+		}
+		if r.backfilled {
+			entry.ArtexOrdinalBackfilled = true
 		}
 
 		entryJSON, err := json.Marshal(entry)

@@ -48,6 +48,25 @@ var validFindingStatuses = []string{
 	"risk_accepted",
 }
 
+// validPoCBundleFormats mirrors the text-safe formats from server.PoCBundleTextFormats
+// without importing the server package into the standalone MCP stdio binary.
+// Binary "zip" is intentionally excluded from text MCP responses; parity is
+// enforced by TestValidPoCBundleFormatsMatchServer.
+var validPoCBundleFormats = []string{
+	"json",
+	"python",
+	"shell",
+}
+
+// validTaskControlActions mirrors server.TaskControlActions without importing the
+// server package into the standalone MCP stdio binary. Parity is enforced by
+// TestValidTaskControlActionsMatchServer.
+var validTaskControlActions = []string{
+	"pause",
+	"resume",
+	"resume_planning",
+}
+
 type apiClient struct {
 	baseURL string
 	token   string
@@ -250,9 +269,45 @@ func newMCPServer(client *apiClient) *mcpServer {
 				Annotations: wr,
 			},
 			{
+				Name:        "artex_control_task",
+				Description: "Control a task's execution state (POST /api/tasks/{id}/control). 'pause' pauses autonomous execution (planner and workers) and cancels any active task chat turn; 'resume' resumes a paused task (or revives a done task with a reopened goal, queuing it if concurrency or readiness holds it) and attempts a best-effort planner recovery-state reset; 'resume_planning' reconciles persisted task state and attempts a best-effort planner recovery-state reset on a running or queued task (or performs a full resume if paused or done with a reopened goal, returning HTTP 409 if paused concurrently, terminal without an open goal, deleted in the database, or unable to verify durable state). Recovery-state resets (ResetPlanningProgress) are best-effort: failures are logged server-side while the control endpoint still returns HTTP 200. Preserves the task's existing turbo and target-gate policies without auto-approving pending prompts; returns HTTP 404 for an unknown task or HTTP 409 for invalid state transitions or in-flight deletion, and returns an error if the response exceeds 512 KiB.",
+				InputSchema: obj(map[string]any{
+					"task_id": str("numeric task ID"),
+					"action": map[string]any{
+						"type":        "string",
+						"enum":        slices.Clone(validTaskControlActions),
+						"description": "task control action ('pause', 'resume', or 'resume_planning')",
+					},
+				}, "task_id", "action"),
+				Annotations: toolAnnotations{ReadOnlyHint: false, DestructiveHint: true},
+			},
+			{
 				Name:        "artex_list_findings",
 				Description: "List vulnerability findings, optionally filtered to a single task_id.",
 				InputSchema: obj(map[string]any{"task_id": str("optional numeric task ID filter")}),
+				Annotations: ro,
+			},
+			{
+				Name:        "artex_get_finding",
+				Description: "Get one standalone vulnerability finding by numeric ID with anchored assets resolved (GET /api/exploration/findings/{id}). Optional context_task scopes provenance checks to that task and sets source_task_id and inherited=true when the finding is inherited from a linked source task; returns HTTP 404 when the finding does not exist or is unavailable in context_task.",
+				InputSchema: obj(map[string]any{
+					"finding_id":   str("numeric standalone finding ID"),
+					"context_task": str("optional numeric task ID for provenance scoping"),
+				}, "finding_id"),
+				Annotations: ro,
+			},
+			{
+				Name:        "artex_get_finding_poc_bundle",
+				Description: "Export a secret-safe Proof-Carrying PoC bundle or standalone reproduction script for a finding (GET /api/exploration/findings/{id}/poc-bundle). format='json' (default) returns {bundle, repro_py, repro_sh}; 'python' returns a standalone Python 3 stdlib script; 'shell' returns a POSIX-quoted curl script (binary 'zip' is excluded from text MCP responses). Sensitive credentials are parameterized as {{ARTEX_POC_*}} placeholders and binary bodies that cannot be proven secret-free are withheld; findings without bound traffic return completeness='narrative_only'. Optional context_task scopes provenance checks to that task; responses exceeding 512 KiB return an error.",
+				InputSchema: obj(map[string]any{
+					"finding_id": str("numeric standalone finding ID"),
+					"format": map[string]any{
+						"type":        "string",
+						"enum":        slices.Clone(validPoCBundleFormats),
+						"description": "optional output format ('json', 'python', or 'shell'; default 'json')",
+					},
+					"context_task": str("optional numeric task ID for provenance scoping"),
+				}, "finding_id"),
 				Annotations: ro,
 			},
 			{
@@ -331,6 +386,20 @@ func validateNumericID(raw, label string) (string, error) {
 	return strconv.FormatInt(n, 10), nil
 }
 
+func parseOptionalNumericID(raw json.RawMessage, label string) (string, error) {
+	if len(raw) == 0 {
+		return "", nil
+	}
+	var val *string
+	if err := json.Unmarshal(raw, &val); err != nil {
+		return "", fmt.Errorf("invalid arguments: %w", err)
+	}
+	if val == nil {
+		return "", fmt.Errorf("invalid %s: must be a positive integer", label)
+	}
+	return validateNumericID(*val, label)
+}
+
 func normalizeCompanyIDs(ids []int64) ([]int64, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -356,6 +425,20 @@ func normalizeCompanyIDs(ids []int64) ([]int64, error) {
 func validateFindingStatus(raw string) (string, error) {
 	if !slices.Contains(validFindingStatuses, raw) {
 		return "", fmt.Errorf("invalid status: must be one of %s", strings.Join(validFindingStatuses, ", "))
+	}
+	return raw, nil
+}
+
+func validatePoCBundleFormat(raw string) (string, error) {
+	if !slices.Contains(validPoCBundleFormats, raw) {
+		return "", fmt.Errorf("invalid format: must be one of %s", strings.Join(validPoCBundleFormats, ", "))
+	}
+	return raw, nil
+}
+
+func validateTaskControlAction(raw string) (string, error) {
+	if !slices.Contains(validTaskControlActions, raw) {
+		return "", fmt.Errorf("invalid action: must be one of %s", strings.Join(validTaskControlActions, ", "))
 	}
 	return raw, nil
 }
@@ -499,6 +582,31 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 			payload["coverage_profile"] = p
 		}
 		return s.client.do(ctx, http.MethodPost, "/api/tasks", payload)
+	case "artex_control_task":
+		var a struct {
+			TaskID *string `json:"task_id"`
+			Action *string `json:"action"`
+		}
+		if err := decodeStrictObjectArgs(rawArgs, &a, "task_id", "action"); err != nil {
+			return "", err
+		}
+		if a.TaskID == nil {
+			return "", errors.New("invalid task_id: must be a positive integer")
+		}
+		id, err := validateNumericID(*a.TaskID, "task_id")
+		if err != nil {
+			return "", err
+		}
+		if a.Action == nil {
+			return "", fmt.Errorf("invalid action: must be one of %s", strings.Join(validTaskControlActions, ", "))
+		}
+		action, err := validateTaskControlAction(*a.Action)
+		if err != nil {
+			return "", err
+		}
+		return s.client.doComplete(ctx, http.MethodPost, "/api/tasks/"+id+"/control", map[string]any{
+			"action": action,
+		})
 	case "artex_list_findings":
 		var a struct {
 			TaskID string `json:"task_id"`
@@ -515,6 +623,72 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 			path += "?task=" + url.QueryEscape(id)
 		}
 		return s.client.do(ctx, http.MethodGet, path, nil)
+	case "artex_get_finding":
+		var a struct {
+			FindingID   *string         `json:"finding_id"`
+			ContextTask json.RawMessage `json:"context_task"`
+		}
+		if err := decodeStrictObjectArgs(rawArgs, &a, "finding_id", "context_task"); err != nil {
+			return "", err
+		}
+		if a.FindingID == nil {
+			return "", errors.New("invalid finding_id: must be a positive integer")
+		}
+		id, err := validateNumericID(*a.FindingID, "finding_id")
+		if err != nil {
+			return "", err
+		}
+		path := "/api/exploration/findings/" + id
+		ctxID, err := parseOptionalNumericID(a.ContextTask, "context_task")
+		if err != nil {
+			return "", err
+		}
+		if ctxID != "" {
+			q := url.Values{}
+			q.Set("context_task", ctxID)
+			path += "?" + q.Encode()
+		}
+		return s.client.doComplete(ctx, http.MethodGet, path, nil)
+	case "artex_get_finding_poc_bundle":
+		var a struct {
+			FindingID   *string         `json:"finding_id"`
+			Format      json.RawMessage `json:"format"`
+			ContextTask json.RawMessage `json:"context_task"`
+		}
+		if err := decodeStrictObjectArgs(rawArgs, &a, "finding_id", "format", "context_task"); err != nil {
+			return "", err
+		}
+		if a.FindingID == nil {
+			return "", errors.New("invalid finding_id: must be a positive integer")
+		}
+		id, err := validateNumericID(*a.FindingID, "finding_id")
+		if err != nil {
+			return "", err
+		}
+		format := "json"
+		if len(a.Format) > 0 {
+			var rawFmt *string
+			if err := json.Unmarshal(a.Format, &rawFmt); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			if rawFmt == nil {
+				return "", fmt.Errorf("invalid format: must be one of %s", strings.Join(validPoCBundleFormats, ", "))
+			}
+			format, err = validatePoCBundleFormat(*rawFmt)
+			if err != nil {
+				return "", err
+			}
+		}
+		q := url.Values{}
+		q.Set("format", format)
+		ctxID, err := parseOptionalNumericID(a.ContextTask, "context_task")
+		if err != nil {
+			return "", err
+		}
+		if ctxID != "" {
+			q.Set("context_task", ctxID)
+		}
+		return s.client.doComplete(ctx, http.MethodGet, "/api/exploration/findings/"+id+"/poc-bundle?"+q.Encode(), nil)
 	case "artex_get_task_coverage":
 		var a struct {
 			TaskID string `json:"task_id"`

@@ -24,6 +24,7 @@ var consoleOnlyHeaders = map[string]string{
 }
 
 func TestSharedHeadersEverywhere(t *testing.T) {
+	t.Parallel()
 	handler := (&Server{}).Handler()
 
 	for _, path := range []string{"/", "/settings/", "/api/health", "/api/stats"} {
@@ -39,6 +40,7 @@ func TestSharedHeadersEverywhere(t *testing.T) {
 }
 
 func TestConsoleOnlyHeaders(t *testing.T) {
+	t.Parallel()
 	handler := (&Server{}).Handler()
 
 	for _, path := range []string{"/", "/settings/"} {
@@ -66,6 +68,7 @@ func TestConsoleOnlyHeaders(t *testing.T) {
 // inert and would only add noise. X-Forwarded-Proto is believed only from a
 // trusted proxy, so a direct client cannot claim HTTPS on its own.
 func TestHSTSOnlyOverHTTPS(t *testing.T) {
+	t.Parallel()
 	handler := (&Server{}).Handler()
 
 	plain := httptest.NewRecorder()
@@ -86,6 +89,7 @@ func TestHSTSOnlyOverHTTPS(t *testing.T) {
 // A trusted proxy saying HTTPS earns the header; an untrusted peer saying the
 // same must not.
 func TestHSTSFromTrustedProxy(t *testing.T) {
+	t.Parallel()
 	trusted := &Server{trustedProxies: mustTrusted(t, "127.0.0.1/32")}
 	handler := trusted.Handler()
 
@@ -113,6 +117,7 @@ func TestHSTSFromTrustedProxy(t *testing.T) {
 // Markdown image pointing off-origin is fetched as soon as it renders, which
 // leaks whatever the URL carries; the policy keeps images on this origin.
 func TestConsoleCSPImgSrc(t *testing.T) {
+	t.Parallel()
 	handler := (&Server{}).Handler()
 
 	for _, path := range []string{"/", "/settings/", "/function/findings/detail/"} {
@@ -131,5 +136,38 @@ func TestConsoleCSPImgSrc(t *testing.T) {
 		if got, want := directives["frame-ancestors"], "frame-ancestors 'self'"; got != want {
 			t.Errorf("%s: CSP frame-ancestors = %q, want %q (full policy %q)", path, got, want, csp)
 		}
+	}
+}
+
+func TestHSTSFromTrustedProxyForwardedProtoVariants(t *testing.T) {
+	t.Parallel()
+	trusted := &Server{trustedProxies: mustTrusted(t, "127.0.0.1/32")}
+	handler := trusted.Handler()
+
+	cases := []struct {
+		name     string
+		header   string
+		wantHSTS bool
+	}{
+		{name: "uppercase", header: "HTTPS", wantHSTS: true},
+		{name: "mixed_case_with_spaces", header: " Https ", wantHSTS: true},
+		{name: "multi_hop_https_first", header: "https, http", wantHSTS: true},
+		{name: "multi_hop_uppercase_first", header: "HTTPS, http", wantHSTS: true},
+		{name: "multi_hop_http_first", header: "http, https", wantHSTS: false},
+		{name: "plain_http", header: "http", wantHSTS: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = "127.0.0.1:5555"
+			req.Header.Set("X-Forwarded-Proto", tc.header)
+			res := httptest.NewRecorder()
+			handler.ServeHTTP(res, req)
+			got := res.Result().Header.Get("Strict-Transport-Security") != ""
+			if got != tc.wantHSTS {
+				t.Errorf("X-Forwarded-Proto=%q: HSTS present=%v, want %v", tc.header, got, tc.wantHSTS)
+			}
+		})
 	}
 }

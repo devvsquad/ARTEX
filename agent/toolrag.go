@@ -43,8 +43,6 @@ var toolRAGCore = map[string]bool{
 	// Sandbox exploitation executors: hiding them would bury the fastest path
 	// from a confirmed CVE/injection to exploitation.
 	"sqlmap_exec": true, "nuclei_exec": true,
-	// graphql_probe is the network-active entry of the web exploitation suite.
-	"graphql_probe": true,
 	// Systematic enumerators: read_oracle walks file-read primitives; llm_probe
 	// maps LLM chatbot layers.
 	"read_oracle": true, "llm_probe": true,
@@ -199,11 +197,17 @@ func toolRAGKeep(deferred []string) map[string]bool {
 	return keep
 }
 
-// applyToolRAG is the AugmentTools hook. Off unless ARTEX_TOOL_RAG is enabled.
-func applyToolRAG(ctx context.Context, agentKey string, tools []actool.CoreTool, deferred []string, score ToolScorer) []actool.CoreTool {
+func toolRAGEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(toolRAGEnv))) {
 	case "1", "true", "on", "yes":
-	default:
+		return true
+	}
+	return false
+}
+
+// applyToolRAG is the AugmentTools hook. Off unless ARTEX_TOOL_RAG is enabled.
+func applyToolRAG(ctx context.Context, agentKey string, tools []actool.CoreTool, deferred []string, score ToolScorer) []actool.CoreTool {
+	if !toolRAGEnabled() {
 		return tools
 	}
 	k, kerr := strconv.Atoi(strings.TrimSpace(os.Getenv(toolRAGTopKEnv)))

@@ -18,6 +18,7 @@ import (
 )
 
 func TestFingerprintTransportUsesConfiguredProxy(t *testing.T) {
+	t.Parallel()
 	t.Run("global proxy without capture", func(t *testing.T) {
 		m := &Manager{globalProxy: "http://global-proxy.example:3128"}
 		tr := (&Server{m: m}).fingerprintTransport("42", nil)
@@ -95,6 +96,7 @@ func TestFingerprintTransportReturnsPinnedUpstreamDialError(t *testing.T) {
 }
 
 func TestFingerprintTransportReturnsTLSVerificationErrorRegardlessOfStatus(t *testing.T) {
+	t.Parallel()
 	wantErr := errors.New("certificate verification failed")
 	base := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		state, _ := ctx.Value(fingerprintUpstreamErrorKey{}).(*fingerprintUpstreamError)
@@ -127,6 +129,7 @@ func TestFingerprintTransportReturnsTLSVerificationErrorRegardlessOfStatus(t *te
 }
 
 func TestFingerprintUpstreamErrorKeepsPinnedDialFailure(t *testing.T) {
+	t.Parallel()
 	state := &fingerprintUpstreamError{}
 	want := errors.New("pinned target refusal")
 	state.record(want)
@@ -138,6 +141,7 @@ func TestFingerprintUpstreamErrorKeepsPinnedDialFailure(t *testing.T) {
 }
 
 func TestFingerprintTransportKeepsOriginBadGatewayResponse(t *testing.T) {
+	t.Parallel()
 	base := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
 		client, server := net.Pipe()
 		go func() {
@@ -164,6 +168,7 @@ func TestFingerprintTransportKeepsOriginBadGatewayResponse(t *testing.T) {
 }
 
 func TestFingerprintDoesNotUseRecorderWithMismatchedUpstream(t *testing.T) {
+	t.Parallel()
 	recorder, err := traffic.Open(t.TempDir(), "127.0.0.1:43191")
 	if err != nil {
 		t.Fatal(err)
@@ -185,13 +190,14 @@ func TestFingerprintTransportReturnsRecorderOriginFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = origin.Close() })
-	go func() {
-		conn, err := origin.Accept()
-		if err == nil {
-			_ = conn.Close()
-		}
-	}()
+	// Close the listener before the request. An accepted-then-closed
+	// connection can reach the recorder as a reachable-origin 502 instead of
+	// the dial failure this test covers, which made the assertion timing
+	// dependent.
+	originAddr := origin.Addr().String()
+	if err := origin.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	addr := recordingProxyTestAddr(t)
 	recorder, err := traffic.Open(t.TempDir(), addr)
@@ -217,7 +223,7 @@ func TestFingerprintTransportReturnsRecorderOriginFailure(t *testing.T) {
 
 	tr := (&Server{m: &Manager{traffic: recorder, trafficOn: true}}).fingerprintTransport("42", nil)
 	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{Enabled: func() bool { return false }})
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+origin.Addr().String()+"/", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+originAddr+"/", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
