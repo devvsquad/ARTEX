@@ -1,6 +1,6 @@
 ---
 name: primitive-enumeration
-description: Invoke this skill whenever you hold a READ PRIMITIVE on a target (file read via XXE/LFI/SQL, directory read, SQL SELECT on unknown schema, command output) and need to find credentials, flags or the next privilege step. Systematic enumeration replaces guess-and-repeat: enumerate users, homes, services and configs in priority order using read oracles, prove each path exactly once, and record coverage so nothing is re-probed.
+description: Invoke this skill whenever you hold a READ PRIMITIVE on a target (file read via XXE/LFI/SQL, directory read, SQL SELECT on unknown schema, command output) and need to find credentials, flags or the next privilege step. Systematic enumeration replaces guess-and-repeat — enumerate users, homes, services and configs in priority order using read oracles, prove each path exactly once, and record coverage so nothing is re-probed.
 ---
 
 # Primitive Enumeration (read primitives → privilege map)

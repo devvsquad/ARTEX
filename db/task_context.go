@@ -393,6 +393,56 @@ WHERE id=$1`, taskID, active, rotation); err != nil {
 	return tx.Commit()
 }
 
+// ResetTaskLLMChain clears the quota-exhausted markers of a task's LLM chain and
+// re-arms the cursor at the first chain profile, bumping the chain revision so
+// in-flight selections re-read. Used when every profile is exhausted but the
+// provider breakers have all closed again: the next call may succeed, so the
+// chain must not stay consumed — that state idles the task forever until an
+// operator manually resets it.
+func (d *DB) ResetTaskLLMChain(taskID int64) (bool, error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var lockedID int64
+	if err := tx.QueryRow(`SELECT id FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskID).Scan(&lockedID); err != nil {
+		if err == sql.ErrNoRows {
+			return false, fmt.Errorf("task %d not found", taskID)
+		}
+		return false, err
+	}
+	var active *int64
+	if err := tx.QueryRow(`SELECT active_llm_profile_id FROM tasks WHERE id=$1 FOR UPDATE`, taskID).Scan(&active); err != nil {
+		return false, err
+	}
+	if active != nil {
+		return false, nil // cursor still points at a profile: nothing consumed
+	}
+	tag, err := tx.Exec(`UPDATE task_llm_profiles
+SET status='ready', last_error=NULL, exhausted_at=NULL
+WHERE task_id=$1 AND status='quota_exhausted'`, taskID)
+	if err != nil {
+		return false, err
+	}
+	reset, _ := tag.RowsAffected()
+	if reset == 0 {
+		return false, nil
+	}
+	var first int64
+	err = tx.QueryRow(`SELECT profile_id FROM task_llm_profiles WHERE task_id=$1 ORDER BY position LIMIT 1`, taskID).Scan(&first)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return false, nil // empty chain: nothing to re-arm
+		}
+		return false, err
+	}
+	if _, err := tx.Exec(`UPDATE tasks SET active_llm_profile_id=$2, llm_chain_revision=llm_chain_revision+1 WHERE id=$1`, taskID, first); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 // MarkTaskLLMProfileQuotaExhausted advances the shared task cursor once. A late
 // in-flight error from an older profile records that entry as exhausted but does
 // not advance past the profile another call already selected.

@@ -127,6 +127,10 @@ type Engine struct {
 	mirroredStopHookMu   sync.RWMutex
 	mirroredStopHook     func(ctx context.Context, t *Task, pause bool, chatTurn, token uint64)
 	mirroredStopChatTurn func(t *Task) uint64
+	// llmQuotaPauseHook pauses a task whose LLM chain is fully quota-exhausted
+	// (budget-clock freeze instead of an idle "running" task). Nil = disabled.
+	llmQuotaPauseHookMu sync.RWMutex
+	llmQuotaPauseHook   func(t *Task)
 	// Test checkpoints (nil in production): persistedStateCheckpoint fires
 	// around the persisted-state read in mirrorPersistedTaskState with
 	// phase "before-read" or "after-read", and
@@ -706,6 +710,31 @@ func (e *Engine) SetMirroredStopHook(fn func(ctx context.Context, t *Task, pause
 	e.mirroredStopHook = fn
 	e.mirroredStopChatTurn = chatTurn
 	e.mirroredStopHookMu.Unlock()
+}
+
+// llmQuotaPauseHook, when set, pauses a task whose LLM chain is fully
+// quota-exhausted at intent-settle time. Pausing freezes the task's wall-clock
+// budget and makes the state visible, instead of the previous zombie mode where
+// a consumed chain idled a "running" task while its budget burned. Nil = no
+// auto-pause (tests).
+func (e *Engine) SetLLMQuotaPauseHook(fn func(t *Task)) {
+	e.llmQuotaPauseHookMu.Lock()
+	e.llmQuotaPauseHook = fn
+	e.llmQuotaPauseHookMu.Unlock()
+}
+
+// notifyLLMQuotaPause fires the hook once per settle when the chain is
+// exhausted. The server side owns the cooldown and the lifecycle guards.
+func (e *Engine) notifyLLMQuotaPause(t *Task) {
+	if e == nil || t == nil {
+		return
+	}
+	e.llmQuotaPauseHookMu.RLock()
+	fn := e.llmQuotaPauseHook
+	e.llmQuotaPauseHookMu.RUnlock()
+	if fn != nil {
+		go fn(t)
+	}
 }
 
 func (e *Engine) notifyActivity(taskID string) {
@@ -2674,6 +2703,11 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	var stateErr error
 	if state == "blocked" && isTaskLLMChainExhausted(err) {
 		stateErr = t.Store.SettleIntentClaimBlocked(intent.ID, token, db.IntentBlockedLLMQuota)
+		// The whole chain is consumed: freeze the task's budget clock by
+		// pausing instead of idling a "running" task that cannot dispatch.
+		// The server-side hook owns the lifecycle guards and the cooldown;
+		// resuming the task re-arms the chain (ResetTaskLLMChain on resume).
+		e.notifyLLMQuotaPause(t)
 	} else {
 		e.recordPuct(t, name, intent, token, state)
 		stateErr = t.Store.SettleIntentClaim(intent.ID, token, state)

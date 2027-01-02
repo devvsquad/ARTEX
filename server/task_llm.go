@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"iter"
 	"log"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -233,6 +234,29 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 	sel := taskLLMSelection{task: t, revision: pt.LLMChainRevision}
 	prov, cfg, id, bound := r.s.agentBindingProvider(r.agentKey)
 	exhausted := !bound && len(pt.LLMProfileIDs) > 0 && pt.ActiveLLMProfileID == nil
+	// Self-healing: a fully consumed chain with every provider breaker closed
+	// again means the providers probably accept calls now. Reset the chain to
+	// the first profile instead of idling exhausted until an operator notices.
+	// A still-open breaker (cooling off) keeps the chain consumed: retrying it
+	// would just re-trip and re-advance the cursor.
+	if exhausted && r.s.m != nil && r.s.m.pg != nil && r.s.llmHealth != nil {
+		if !r.s.chainBreakersOpen(pt.LLMProfileIDs) {
+			if reset, err := r.s.m.pg.ResetTaskLLMChain(taskNum); err != nil {
+				slog.Warn("[task-llm] chain reset after quota exhaustion failed", "task", r.taskID, "err", err)
+			} else if reset {
+				slog.Info("[task-llm] task chain fully quota-exhausted with all breakers closed: re-armed at the first profile", "task", r.taskID)
+				if fresh, err := r.s.m.pg.GetTask(taskNum); err == nil && fresh != nil {
+					pt = fresh
+					r.s.syncTaskLLMState(pt)
+					if t2, _ := r.s.m.Task(r.taskID); t2 != nil {
+						t = t2
+					}
+					sel.task, sel.revision = t, pt.LLMChainRevision
+					exhausted = pt.ActiveLLMProfileID == nil
+				}
+			}
+		}
+	}
 	if !exhausted && !r.noEscalation && stallEscalationFrom(ctx).apply(&sel) {
 		return sel, nil
 	}
@@ -890,7 +914,15 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	mainRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "mainagent"}
 	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
 	window := workerRuntime.CompactionWindow()
-	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, s.agentMaxTurns("worker"))
+	// CTF tasks run deep exploitation chains: the stock per-run turn cap and the
+	// 20-minute run wall are the main source of checkpoint churn on them (intents
+	// die mid-exploit, get re-dispatched from scratch, and re-pay the setup cost).
+	// Scale both up so one intent can carry a full chain.
+	workerTurns, workerRunSecs := s.agentMaxTurns("worker"), s.agentRunSeconds("worker")
+	if t.TaskMode == "ctf" {
+		workerTurns, workerRunSecs = workerTurns*3, workerRunSecs*3
+	}
+	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, workerTurns)
 	wk.SetFindingRecorder(s.taskFindingRecorder())
 	wk.SetTriageClient(s.triageClient()) // advisory dedup on report_finding (nil = off)
 	s.applyTriageThreshold()             // stored suppression threshold (cheap, idempotent)
@@ -898,7 +930,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	wk.SetNonStreaming(workerRuntime.nonStreaming) // per the task's currently active profile streaming switch (read every turn)
 	wk.SetMaxTokens(workerRuntime.maxTokens)       // as above, the output cap also follows the currently active profile
 	wk.SetNoaEnabled(s.m.NoaCompactionEnabled)     // experimental: noa context compaction (platform-level switch, read every run)
-	wk.SetRunTimeout(time.Duration(s.agentRunSeconds("worker")) * time.Second)
+	wk.SetRunTimeout(time.Duration(workerRunSecs) * time.Second)
 	wk.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	wk.SetKEVChecker(s.kevChecker()) // cve_search results carry KEV flags when the mirror is populated
 	if s.m.traffic != nil {

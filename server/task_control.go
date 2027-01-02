@@ -5,15 +5,24 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 )
 
 const maxBatchControlIDs = 100
+
+// llmQuotaPauseCooldown is the minimum interval between two auto-pauses of the
+// same task on LLM chain exhaustion. A flapping provider must not pause/resume
+// ping-pong; within the cooldown a second exhaustion leaves the task running
+// (the chain self-heals on the next resolution call when breakers close).
+const llmQuotaPauseCooldown = 10 * time.Minute
 
 var errLocalPauseIncomplete = errors.New("local pause is incomplete; retry pause before resuming")
 
@@ -225,6 +234,23 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		t.localPauseIncomplete = false
 		go s.reconcileConcurrency()
 	case "resume":
+		// A fully consumed LLM chain (every profile quota-exhausted, cursor nil)
+		// would idle the resumed task without a single provider call: re-arm the
+		// chain here so resuming actually retries the providers. Providers that
+		// are still out of quota just re-fail and re-consume — same as before.
+		if s.m != nil && s.m.pg != nil {
+			if taskNum, perr := strconv.ParseInt(t.ID, 10, 64); perr == nil && taskNum > 0 {
+				reset, err := s.m.pg.ResetTaskLLMChain(taskNum)
+				if err != nil {
+					log.Printf("[task-llm] task %s chain reset on resume: %v", t.ID, err)
+				} else if reset {
+					log.Printf("[task-llm] task %s chain re-armed on resume (was fully quota-exhausted)", t.ID)
+					if fresh, err := s.m.pg.GetTask(taskNum); err == nil && fresh != nil {
+						s.syncTaskLLMState(fresh)
+					}
+				}
+			}
+		}
 		// Admission lifts the pause through Engine.Resume, or keeps it as the
 		// queue barrier until the task is dequeued. Then the operator's resume
 		// also clears the planner recovery state. A done task with a goal

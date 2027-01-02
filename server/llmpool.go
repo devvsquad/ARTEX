@@ -417,6 +417,24 @@ type LLMPoolMemberStatus struct {
 	LastAt       string `json:"last_at,omitempty"`
 }
 
+// chainBreakersOpen reports whether any profile of the given chain still sits in
+// an unexpired cooling-off window. Used by the task-LLM self-healing: a fully
+// consumed chain is only worth re-arming when every provider breaker has closed
+// again — re-arming into an open breaker just re-trips and re-consumes.
+func (s *Server) chainBreakersOpen(profileIDs []int64) bool {
+	if s.llmHealth == nil {
+		return false // no breaker registry: treat as recoverable
+	}
+	snap := s.llmHealth.Snapshot()
+	now := time.Now()
+	for _, id := range profileIDs {
+		if st, ok := snap[id]; ok && now.Before(st.OpenUntil) {
+			return true
+		}
+	}
+	return false
+}
+
 // llmPoolStatus reports the whole picture for the LLM page: whether failover is
 // on, the resolved chain order, and each profile's breaker state. Excluded
 // profiles are listed too (flagged), so the user can see why one isn't in line.

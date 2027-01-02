@@ -228,6 +228,10 @@ type Server struct {
 	llmHealth     *llmpool.Registry
 	llmHealthSync *healthSync
 
+	// llmQuotaPauseAt tracks the last auto-pause per task so a flapping
+	// provider cannot pause/resume-ping-pong (cooldown llmQuotaPauseCooldown).
+	llmQuotaPauseAt sync.Map
+
 	// Explicit task chains use one task-scoped dynamic provider shared by goals,
 	// planner, workers, and the main agent. Bundles are stable; their runtime reads
 	// the persisted current profile at every new LLM call.
@@ -292,6 +296,27 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	s.engine.SetActivityHook(func(taskID string) { s.clearPausedSandboxSeen(taskID) })
 	s.engine.SetMirroredStopHook(s.cleanupMirroredStop, s.currentChatTurn)
+	// LLM chain exhaustion: auto-pause the task (budget-clock freeze) with a
+	// per-task cooldown so a flapping provider cannot pause/resume-ping-pong.
+	s.engine.SetLLMQuotaPauseHook(func(t *Task) {
+		if t == nil {
+			return
+		}
+		if v, ok := s.llmQuotaPauseAt.Load(t.ID); ok {
+			if last, _ := v.(time.Time); time.Since(last) < llmQuotaPauseCooldown {
+				return
+			}
+		}
+		s.llmQuotaPauseAt.Store(t.ID, time.Now())
+		cause := agent.Causef("llm_quota_exhausted",
+			"Every LLM profile in the task chain is quota-exhausted",
+			"All LLM profiles failed (rate limit or quota). The task is auto-paused so its budget clock freezes; resuming re-arms the chain and retries the providers.")
+		if _, err := s.applyTaskControlWithCause(t, "pause", cause); err != nil {
+			log.Printf("[task-llm] task %s auto-pause on chain exhaustion: %v", t.ID, err)
+		} else {
+			log.Printf("[task-llm] task %s auto-paused: LLM chain fully quota-exhausted (resume re-arms the chain)", t.ID)
+		}
+	})
 	if m != nil && m.stagnation != nil {
 		m.stagnation.setUnreachableHandler(func(ev traffic.TargetHealthEvent) {
 			s.pauseTaskForTargetHealth(ev)
