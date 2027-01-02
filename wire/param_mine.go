@@ -482,7 +482,7 @@ type minePage struct {
 var (
 	mineSentRe    = regexp.MustCompile(`(?i)(?:%2f|\\?/|&#x2f;|&#47;)?zq[a-z]{10}|\b97[0-9]{5}\b`)
 	mineEqualsRe  = regexp.MustCompile(`=|%3[Dd]|&#0*61;|\\u003[Dd]`)
-	mineVaryingRe = regexp.MustCompile(`(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|\b[0-9a-f]{16,}\b|\b[0-9]{9,}\b|[0-9]{1,4}(?:[-/:][0-9]{1,2}){2,}(?:\.[0-9]+)?`)
+	mineVaryingRe = regexp.MustCompile(`(?i)\b(?:mon|tue|wed|thu|fri|sat|sun),?\s+[0-9]{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+[0-9]{2,4}\s+[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\s+(?:[a-z]{2,5}|[+-][0-9]{4}))?\b|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|\b[0-9a-f]{16,}\b|\b[0-9]{9,}\b|[0-9]{1,4}(?:[-/:][0-9]{1,2}){2,}(?:\.[0-9]+)?`)
 )
 
 // mineNoise are headers that a cache or the transport adds and drops by itself.

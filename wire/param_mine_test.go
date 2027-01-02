@@ -303,6 +303,10 @@ func TestMineIgnoresWhatChangesByItself(t *testing.T) {
 			fmt.Fprintf(w, "<p>%s</p><p>%d</p><input value=%q><script nonce=%q>t=%q</script><p>took 0.%06d s</p>", time.Now().Add(time.Duration(n)*time.Hour).Format(time.RFC1123),
 				time.Now().UnixNano(), fmt.Sprintf("%032x", n*7919), "N"+strings.ToUpper(mineWord()), time.Now().Add(time.Duration(n)*time.Second).Format(time.RFC3339Nano), n*7919%1000000)
 		},
+		"rfc1123 date crossing midnight and year": func(w http.ResponseWriter, r *http.Request, n int64) {
+			base := time.Date(2026, time.December, 31, 21, 0, 0, 0, time.UTC)
+			fmt.Fprintf(w, "<p>%s</p>", base.Add(time.Duration(n)*time.Hour).Format(time.RFC1123))
+		},
 		"a counter": func(w http.ResponseWriter, r *http.Request, n int64) { fmt.Fprintf(w, "<p>%d visitors</p>", 40+n) },
 		"a counter that starts late": func(w http.ResponseWriter, r *http.Request, n int64) {
 			fmt.Fprintf(w, "<p>%d visitors</p>", max(5, n))
