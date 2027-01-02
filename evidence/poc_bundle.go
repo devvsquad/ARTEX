@@ -146,12 +146,13 @@ type PoCStep struct {
 
 // ObservedHTTPResponse is the normalized outcome of replaying one PoCStep.
 type ObservedHTTPResponse struct {
-	StatusCode  int
-	ContentType string
-	Location    string
-	Body        []byte
-	LatencyMS   int64
-	Error       string
+	StatusCode    int
+	ContentType   string
+	Location      string
+	Body          []byte
+	BodyTruncated bool
+	LatencyMS     int64
+	Error         string
 }
 
 // StepEvalResult is the secret-free deterministic evaluation of one replayed step.
@@ -175,6 +176,7 @@ type StepEvalResult struct {
 	ForbiddenMarkersFound   []string `json:"forbidden_markers_found,omitempty"`
 	ExpectedMinBytes        int      `json:"expected_min_bytes,omitempty"`
 	ObservedBytes           int      `json:"observed_bytes"`
+	BodyTruncated           bool     `json:"body_truncated,omitempty"`
 	FailureReasons          []string `json:"failure_reasons,omitempty"`
 	Error                   string   `json:"error,omitempty"`
 }
@@ -663,6 +665,7 @@ func EvaluatePoCStep(step PoCStep, obs ObservedHTTPResponse) StepEvalResult {
 		ExpectedLocationPrefix: step.Expected.LocationPrefix,
 		ExpectedMinBytes:       step.Expected.MinResponseBytes,
 		ObservedBytes:          len(obs.Body),
+		BodyTruncated:          obs.BodyTruncated,
 	}
 
 	if strings.TrimSpace(obs.Error) != "" {
@@ -755,6 +758,7 @@ func EvaluatePoCVerdict(bundle *PoCBundle, results []StepEvalResult) (verdict st
 	proofTotal, proofPassed, strongProofPassed := 0, 0, 0
 	baselineTotal, baselineFailed := 0, 0
 	unexpectedGatewayError := false
+	truncatedMissingMarkers := false
 
 	for _, r := range results {
 		if r.Role == "baseline" {
@@ -776,6 +780,8 @@ func EvaluatePoCVerdict(bundle *PoCBundle, results []StepEvalResult) (verdict st
 			}
 		} else if isUnexpectedAvailabilityStatus(r.ExpectedStatus, r.ObservedStatus) {
 			unexpectedGatewayError = true
+		} else if r.BodyTruncated && len(r.MissingMarkers) > 0 && len(r.FailureReasons) == 1 {
+			truncatedMissingMarkers = true
 		}
 	}
 
@@ -789,6 +795,9 @@ func EvaluatePoCVerdict(bundle *PoCBundle, results []StepEvalResult) (verdict st
 	}
 	if unexpectedGatewayError {
 		return PoCVerdictInconclusive, "target returned an unexpected availability or rate-limit status (429/502/503/504)"
+	}
+	if truncatedMissingMarkers {
+		return PoCVerdictInconclusive, "proof response body was truncated before all expected markers could be checked"
 	}
 	if proofPassed == proofTotal {
 		if strongProofPassed == 0 {
@@ -1066,25 +1075,42 @@ def format_origin(scheme, host, port):
 def decode_body(raw, content_encoding):
     parts = [p.strip().lower() for p in (content_encoding or "").split(",") if p.strip()]
     codings = [p for p in parts if p not in ("identity", "none")]
+    raw_cut = len(raw) > MAX_BODY_BYTES
     if not codings or not raw:
-        return raw[:MAX_BODY_BYTES]
+        return raw[:MAX_BODY_BYTES], raw_cut
     if len(codings) > 1:
         raise UnsupportedEncodingError("unsupported_response_encoding")
     enc = codings[0]
     if enc == "gzip":
         try:
-            decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
-            return decomp.decompress(raw, MAX_BODY_BYTES)
+            chunks = []
+            remaining = raw
+            decoded_len = 0
+            truncated = False
+            while remaining:
+                decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                need = MAX_BODY_BYTES + 1 - decoded_len
+                chunk = decomp.decompress(remaining, need)
+                chunks.append(chunk)
+                decoded_len += len(chunk)
+                if decoded_len > MAX_BODY_BYTES or len(decomp.unconsumed_tail) > 0 or not decomp.eof:
+                    truncated = True
+                    break
+                remaining = decomp.unused_data
+            return b"".join(chunks)[:MAX_BODY_BYTES], truncated
         except zlib.error:
             with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz:
-                return gz.read(MAX_BODY_BYTES)
+                out = gz.read(MAX_BODY_BYTES + 1)
+                return out[:MAX_BODY_BYTES], (len(out) > MAX_BODY_BYTES)
     if enc == "deflate":
         try:
             decomp = zlib.decompressobj()
-            return decomp.decompress(raw, MAX_BODY_BYTES)
+            out = decomp.decompress(raw, MAX_BODY_BYTES + 1)
+            return out[:MAX_BODY_BYTES], (len(out) > MAX_BODY_BYTES or len(decomp.unconsumed_tail) > 0 or not decomp.eof)
         except zlib.error:
             decomp = zlib.decompressobj(-zlib.MAX_WBITS)
-            return decomp.decompress(raw, MAX_BODY_BYTES)
+            out = decomp.decompress(raw, MAX_BODY_BYTES + 1)
+            return out[:MAX_BODY_BYTES], (len(out) > MAX_BODY_BYTES or len(decomp.unconsumed_tail) > 0 or not decomp.eof)
     raise UnsupportedEncodingError("unsupported_response_encoding")
 
 
@@ -1218,7 +1244,7 @@ def safe_error_label(exc):
     return type(exc).__name__
 
 
-def evaluate_step(step, status, content_type, location, body_bytes, latency_ms, err_msg, orig_origin="", override_origin=""):
+def evaluate_step(step, status, content_type, location, body_bytes, latency_ms, err_msg, orig_origin="", override_origin="", body_truncated=False):
     exp = step.get("expected") or {}
     res = {
         "index": step.get("index", 0),
@@ -1236,6 +1262,8 @@ def evaluate_step(step, status, content_type, location, body_bytes, latency_ms, 
         "observed_bytes": len(body_bytes),
         "failure_reasons": [],
     }
+    if body_truncated:
+        res["body_truncated"] = True
     if err_msg:
         res["error"] = err_msg
         res["failure_reasons"].append("transport_error")
@@ -1310,6 +1338,7 @@ def evaluate_verdict(results):
     baseline_total = 0
     baseline_failed = 0
     unexpected_gateway = False
+    truncated_missing_markers = False
 
     for r in results:
         role = r.get("role")
@@ -1328,6 +1357,8 @@ def evaluate_verdict(results):
                 strong_proof_passed += 1
         elif r.get("observed_status") in (429, 502, 503, 504) and r.get("observed_status") != r.get("expected_status"):
             unexpected_gateway = True
+        elif r.get("body_truncated") and r.get("missing_markers") and len(r.get("failure_reasons") or []) == 1:
+            truncated_missing_markers = True
 
     if proof_total == 0:
         return "inconclusive", "no proof-bearing steps were executed"
@@ -1335,6 +1366,8 @@ def evaluate_verdict(results):
         return "inconclusive", f"{baseline_failed} of {baseline_total} baseline control step(s) failed"
     if unexpected_gateway:
         return "inconclusive", "target returned an unexpected availability or rate-limit status (429/502/503/504)"
+    if truncated_missing_markers:
+        return "inconclusive", "proof response body was truncated before all expected markers could be checked"
     if proof_passed == proof_total:
         if strong_proof_passed == 0:
             return "inconclusive", "proof assertions do not differentiate from recorded baseline responses"
@@ -1551,9 +1584,9 @@ def main():
                 ce = resp.getheader("Content-Encoding", "")
                 # http.client reads header bytes as latin-1
                 loc = resp.getheader("Location", "").encode("latin-1").decode("utf-8", "replace")
-                decoded = decode_body(raw, ce)
+                decoded, truncated = decode_body(raw, ce)
                 latency_ms = int((time.monotonic() - t0) * 1000)
-                results.append(evaluate_step(step, resp.status, ct, loc, decoded, latency_ms, "", orig_origin, override_origin))
+                results.append(evaluate_step(step, resp.status, ct, loc, decoded, latency_ms, "", orig_origin, override_origin, body_truncated=truncated))
             finally:
                 conn.close()
         except Exception as exc:
