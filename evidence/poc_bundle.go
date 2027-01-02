@@ -1083,9 +1083,21 @@ def decode_body(raw, content_encoding):
     enc = codings[0]
     if enc == "gzip":
         try:
-            decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
-            out = decomp.decompress(raw, MAX_BODY_BYTES + 1)
-            return out[:MAX_BODY_BYTES], (len(out) > MAX_BODY_BYTES or len(decomp.unconsumed_tail) > 0 or not decomp.eof)
+            chunks = []
+            remaining = raw
+            decoded_len = 0
+            truncated = False
+            while remaining:
+                decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                need = MAX_BODY_BYTES + 1 - decoded_len
+                chunk = decomp.decompress(remaining, need)
+                chunks.append(chunk)
+                decoded_len += len(chunk)
+                if decoded_len > MAX_BODY_BYTES or len(decomp.unconsumed_tail) > 0 or not decomp.eof:
+                    truncated = True
+                    break
+                remaining = decomp.unused_data
+            return b"".join(chunks)[:MAX_BODY_BYTES], truncated
         except zlib.error:
             with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz:
                 out = gz.read(MAX_BODY_BYTES + 1)
